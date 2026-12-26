@@ -385,7 +385,15 @@ export function siteAt(state: GameState, x: number, y: number) {
 export function buildersForOrder(state: GameState) {
   const available = state.units.filter(u => u.team === 'player' && u.type === 'builder' && u.hp > 0);
   const selected = available.filter(u => u.selected);
-  return selected.length ? selected : [available.find(u => u.order === 'idle') ?? available[0]].filter(Boolean);
+  if (selected.length) return selected;
+  const idle = available.find(u => u.order === 'idle');
+  if (idle) return [idle];
+  if (!available.length) return [];
+  let leastBusy = available[0];
+  for (const u of available) {
+    if ((u.buildOrders?.length ?? 0) < (leastBusy.buildOrders?.length ?? 0)) leastBusy = u;
+  }
+  return [leastBusy];
 }
 
 function assignSite(u: Unit, site: ConstructionSite, append: boolean) {

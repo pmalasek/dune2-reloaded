@@ -14,6 +14,7 @@ import {
   queueBuilding,
   pushAlert,
   selfDestructDevastator,
+  SITE_LIMIT,
   SimCallbacks,
   stepSimulation,
   triggerSuperweapon,
@@ -765,7 +766,14 @@ class DuneApp {
           const def = BUILDINGS[bType];
           const tx = Math.floor(world.x - def.width * 0.5 + 0.5);
           const ty = Math.floor(world.y - def.height * 0.5 + 0.5);
-          if (queueBuilding(state, bType, tx, ty, simCb) && !e.shiftKey) state.placingBuilding = null;
+          if (queueBuilding(state, bType, tx, ty, simCb)) {
+            const keepPlacing =
+              e.shiftKey ||
+              (def.isSlab &&
+                state.playerEcon.credits >= def.cost &&
+                state.playerEcon.buildingQueue.length < SITE_LIMIT);
+            if (!keepPlacing) state.placingBuilding = null;
+          }
           return;
         }
 

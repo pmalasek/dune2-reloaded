@@ -1,6 +1,6 @@
 import { BUILDING_ORDER, BUILDINGS, HOUSES, UNIT_ORDER, UNITS, WEAPONS } from '../data/definitions';
 import {
-  canBuildBuilding, canBuildUnit, cancelSite, cancelUnitQueue, queueUnit, SITE_LIMIT, siteStatus, unitProducer,
+  buildersForOrder, canBuildBuilding, canBuildUnit, cancelSite, cancelUnitQueue, queueUnit, SITE_LIMIT, siteStatus, unitProducer,
   sellBuilding, SimCallbacks, pushAlert, issueMoveOrAttackCommand,
 } from '../engine/simulation';
 import { SpriteBank } from '../render/sprites';
@@ -509,7 +509,7 @@ export class GameHud {
       const stats = building ? `Energie ${BUILDINGS[b].power}` :
         (def.weapon ? 'Útok ' + WEAPONS[def.weapon].damage : 'Podpora') + ' · Rychlost ' + UNITS[u].speed;
       tip.innerHTML = `<b>${def.name} · ${def.cost} kr.</b><div>${def.hp} HP · ${stats} · ${def.buildTime} s</div>
-        ${locked ? 'Vyžaduje větrnou past.' : def.description}<div>${building ? 'Klikněte a vyberte místo na skále. Shift opakuje stavbu.' : BUILDINGS[producer!].name + ' · Pravým zrušíte objednávku.'}</div>`;
+        ${locked ? 'Vyžaduje větrnou past.' : def.description}<div>${building ? 'Klikněte a umístěte na skálu – volný stavitel vyjede automaticky (armáda zůstane vybraná). Shift opakuje stavbu.' : BUILDINGS[producer!].name + ' · Pravým zrušíte objednávku.'}</div>`;
       tip.hidden = false;
       tip.style.top = Math.max(0, Math.min(innerHeight - tip.offsetHeight - 8, card.getBoundingClientRect().top)) + 'px';
     };
@@ -520,15 +520,30 @@ export class GameHud {
       if (locked) return;
       tip.hidden = true;
       if (!building) { queueUnit(state, u, cb.sound); return; }
-      if (econ.buildingQueue.length >= SITE_LIMIT) {
-        pushAlert(state, 'Stavební fronta je plná.', 'warning');
+      if (state.placingBuilding === b) {
+        state.placingBuilding = null;
         return;
       }
-      cb.action('build');
-      if (state.units.some(unit => unit.selected && unit.type === 'builder')) {
-        state.placingBuilding = b;
-        this.mainCanvas.focus({preventScroll:true});
+      if (econ.buildingQueue.length >= SITE_LIMIT) {
+        pushAlert(state, 'Stavební fronta je plná.', 'warning');
+        cb.sound.onSound?.('alert');
+        return;
       }
+      if (!buildersForOrder(state).length) {
+        this.setTab('units');
+        pushAlert(state, 'Vyrobte stavitele ve stavebním dvoře.', 'warning');
+        cb.sound.onSound?.('alert');
+        return;
+      }
+      if (econ.credits < def.cost) {
+        pushAlert(state, 'Nedostatek kreditů!', 'warning');
+        cb.sound.onSound?.('alert');
+        return;
+      }
+      cancelTarget(state);
+      state.placingBuilding = b;
+      cb.sound.onSound?.('select');
+      this.mainCanvas.focus({ preventScroll: true });
     };
     card.oncontextmenu = event => {
       event.preventDefault();

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BUILDINGS, HOUSES, UNITS, WEAPONS } from '../data/definitions';
 import { checkPlacement, siteStatus } from '../engine/simulation';
 import { BuildingType, GameState, TerrainType } from '../types';
+import { createArrakisEnvironment } from './materials3d';
 import {
   BuildingMesh3D,
   createBuildingMesh3D,
@@ -46,7 +47,9 @@ export class GameRenderer3D {
   private fogMesh: THREE.Mesh | null = null;
 
   private buildingMeshes = new Map<number, BuildingMesh3D>();
+  private siteMeshes = new Map<number, THREE.Group>();
   private unitMeshes = new Map<number, UnitMesh3D>();
+  private envTexture: THREE.Texture | null = null;
   private wormMeshes = new Map<number, THREE.Group>();
   private projectileMeshes = new Map<number, THREE.Mesh>();
   private particlePool: THREE.Mesh[] = [];
@@ -88,6 +91,9 @@ export class GameRenderer3D {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x16100a);
     this.scene.fog = new THREE.FogExp2(0x281b10, 0.011);
+    this.envTexture = createArrakisEnvironment(this.renderer);
+    this.scene.environment = this.envTexture;
+    this.scene.environmentIntensity = 0.78;
 
     this.camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.5, 220);
 
@@ -161,12 +167,12 @@ export class GameRenderer3D {
     this.scene.traverse(obj => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
         obj.geometry.dispose();
-        for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) mat.dispose();
       }
     });
     this.sunLight.shadow.dispose();
     this.terrainTexture?.dispose();
     this.fogTexture.dispose();
+    this.envTexture?.dispose();
     this.renderer.dispose();
   }
 
@@ -286,6 +292,8 @@ export class GameRenderer3D {
     }
     for (const m of this.buildingMeshes.values()) this.scene.remove(m.group);
     this.buildingMeshes.clear();
+    for (const g of this.siteMeshes.values()) this.scene.remove(g);
+    this.siteMeshes.clear();
     for (const m of this.unitMeshes.values()) this.scene.remove(m.group);
     this.unitMeshes.clear();
     for (const m of this.wormMeshes.values()) this.scene.remove(m);
@@ -778,10 +786,12 @@ export class GameRenderer3D {
     }
     let footprint = 0;
     let beam = 0;
+    const activeSites = new Set<number>();
     for (const site of state.playerEcon.buildingQueue) {
+      activeSites.add(site.id);
       const { width, height, isSlab } = BUILDINGS[site.type];
       const cx = site.tileX + width / 2, cz = site.tileY + height / 2;
-      const base = this.getHeightAt(cx, cz) + .09;
+      const base = this.getHeightAt(cx, cz) + .06;
       const color = state.selectedSiteId === site.id ? 0x7affae : 0xffbd54;
       const frame = (x: number, y: number, z: number, w: number, h: number, d: number, tint: number) => {
         const part = this.overlayMesh(this.scaffolding, beam++, () => new THREE.BoxGeometry());
@@ -789,21 +799,40 @@ export class GameRenderer3D {
         part.scale.set(w, h, d);
         part.position.set(x, base + y, z);
         part.material.color.setHex(tint);
-        part.material.opacity = .94;
+        part.material.opacity = .92;
       };
-      const rise = isSlab ? .06 : .1 + .68 * site.progress;
-      frame(cx, rise / 2, cz, width - .16, rise, height - .16, 0x494848);
+      const rise = isSlab ? .06 : .14 + .95 * site.progress;
+      if (isSlab) {
+        frame(cx, rise / 2, cz, width - .12, rise, height - .12, 0x696763);
+      } else {
+        let preview = this.siteMeshes.get(site.id);
+        if (!preview) {
+          preview = createBuildingMesh3D(site.type, state.playerHouse).group;
+          this.scene.add(preview);
+          this.siteMeshes.set(site.id, preview);
+        }
+        const buildScale = Math.max(0.14, 0.14 + 0.86 * site.progress);
+        preview.visible = true;
+        preview.position.set(cx, base - 0.04, cz);
+        preview.scale.set(1, buildScale, 1);
+      }
       for (const side of [-1, 1]) {
-        const x = cx + side * (width / 2 - .07), z = cz + side * (height / 2 - .07);
-        frame(cx, rise, z, width, .05, .06, color);
-        frame(x, rise, cz, .06, .05, height, color);
+        const x = cx + side * (width / 2 - .06), z = cz + side * (height / 2 - .06);
+        frame(cx, rise, z, width, .045, .055, color);
+        frame(x, rise, cz, .055, .045, height, color);
         if (!isSlab) for (const end of [-1, 1]) {
-          frame(x, rise / 2 + .14, cz + end * (height / 2 - .07), .08, rise + .32, .08, color);
+          frame(x, rise / 2 + .12, cz + end * (height / 2 - .06), .07, rise + .28, .07, color);
         }
       }
       if (site.activeWorkers && !isSlab) {
         const scan = this.reduced ? .5 : .5 + .45 * Math.sin(state.time * 4);
-        frame(cx, rise + .02, site.tileY + scan * height, width - .18, .04, .055, 0xffe6a3);
+        frame(cx, rise + .02, site.tileY + scan * height, width - .16, .035, .05, 0xffe6a3);
+      }
+    }
+    for (const [id, preview] of this.siteMeshes) {
+      if (!activeSites.has(id)) {
+        this.scene.remove(preview);
+        this.siteMeshes.delete(id);
       }
     }
     if (state.placingBuilding && hoverWorld) {
