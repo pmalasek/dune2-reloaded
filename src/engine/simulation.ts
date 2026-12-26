@@ -231,6 +231,7 @@ export function placeBuilding(
         const tile = state.tiles[y * state.mapWidth + x];
         tile.terrain = 'concrete';
         tile.concreteOwner = team;
+        state.terrainDirtyTiles.push({ x, y });
       }
     }
     state.minimapDirty = true;
@@ -246,6 +247,7 @@ export function placeBuilding(
       if (forceFullConcrete) {
         tile.terrain = 'concrete';
         tile.concreteOwner = team;
+        state.terrainDirtyTiles.push({ x, y });
       }
       if (tile.terrain === 'concrete') concreteTiles++;
     }
@@ -268,6 +270,7 @@ export function placeBuilding(
     maxHp: def.hp,
     onConcreteRatio: concreteRatio,
     turretAngle: team === 'player' ? Math.PI * 0.25 : -Math.PI * 0.75,
+    recoil: 0,
     cooldown: 0,
     repairing: false,
     rallyX: Math.min(state.mapWidth - 1.5, tileX + def.width / 2),
@@ -332,6 +335,7 @@ export function spawnUnit(
     vy: 0,
     angle: Math.PI * 0.5,
     turretAngle: Math.PI * 0.5,
+    recoil: 0,
     hp: def.hp,
     maxHp: def.hp,
     order: type === 'harvester' ? 'harvest' : 'idle',
@@ -339,6 +343,7 @@ export function spawnUnit(
     targetY: clampedY,
     targetEntityId: null,
     path: [],
+    waypoints: [],
     pathRecalcTimer: 0,
     cooldown: 0,
     spiceLoad: 0,
@@ -754,6 +759,7 @@ function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void 
     }
 
     // Defensive turrets fire at enemies in range
+    if (b.recoil > 0) b.recoil = Math.max(0, b.recoil - dt * 5);
     if (def.weapon) {
       if (b.cooldown > 0) b.cooldown -= dt;
       if (def.requiresPowerToFire && lowPower) continue;
@@ -777,6 +783,7 @@ function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void 
         if (b.cooldown <= 0 && Math.abs(normalizeAngle(desired - b.turretAngle)) < 0.35) {
           fireWeapon(state, def.weapon, b.team, b.house, cx, cy, bestTarget.x, bestTarget.y, bestTarget.id, cb);
           b.cooldown = wDef.cooldown;
+          b.recoil = 1;
         }
       }
     }
@@ -808,6 +815,7 @@ function updateUnits(state: GameState, dt: number, cb?: SimCallbacks): void {
 
     const def = UNITS[u.type];
     if (u.cooldown > 0) u.cooldown -= dt;
+    if (u.recoil > 0) u.recoil = Math.max(0, u.recoil - dt * 5.5);
     if (u.pathRecalcTimer > 0) u.pathRecalcTimer -= dt;
 
     // Deviator mind-control timer countdown
@@ -893,9 +901,11 @@ function updateHarvester(state: GameState, u: Unit, dt: number, cb?: SimCallback
         tile.spice = 0;
         tile.terrain = 'sand';
         state.minimapDirty = true;
+        state.terrainDirtyTiles.push({ x: tx, y: ty });
       } else if (tile.spice < 45 && tile.terrain === 'spice_thick') {
         tile.terrain = 'spice_thin';
         state.minimapDirty = true;
+        state.terrainDirtyTiles.push({ x: tx, y: ty });
       }
       return;
     }
@@ -1112,6 +1122,7 @@ function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbac
           );
         }
         u.cooldown = wDef.cooldown;
+        u.recoil = 1;
       }
       return;
     } else if (u.order === 'attack' || u.order === 'attack_move') {
@@ -1144,8 +1155,17 @@ function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbac
       u.pathRecalcTimer = 1.0;
     }
   } else if (u.order === 'move' || u.order === 'attack_move') {
-    u.path = [];
-    u.order = 'idle';
+    if (u.waypoints.length > 0) {
+      const nextWp = u.waypoints.shift()!;
+      u.order = nextWp.attackMove ? 'attack_move' : 'move';
+      u.targetX = nextWp.x;
+      u.targetY = nextWp.y;
+      u.path = findPath(state, u.x, u.y, nextWp.x, nextWp.y, !!def.isInfantry);
+      u.pathRecalcTimer = 0.8;
+    } else {
+      u.path = [];
+      u.order = 'idle';
+    }
   }
 }
 
@@ -1639,17 +1659,19 @@ function updateSandworms(state: GameState, dt: number, cb?: SimCallbacks): void 
       continue;
     }
 
-    // Look for juicy vehicles vibrating on open sand
+    // Look for juicy vehicles vibrating on open sand (after 20s initial mission grace period)
     let prey: Unit | null = null;
-    let bestD = 15;
-    for (const u of state.units) {
-      if (u.hp <= 0 || !isSandTile(u.x, u.y)) continue;
-      const d = Math.hypot(u.x - w.x, u.y - w.y);
-      // Harvesters create stronger vibration
-      const effectiveD = u.type === 'harvester' ? d * 0.72 : d;
-      if (effectiveD < bestD) {
-        bestD = effectiveD;
-        prey = u;
+    let bestD = 14;
+    if (state.time > 20) {
+      for (const u of state.units) {
+        if (u.hp <= 0 || !isSandTile(u.x, u.y)) continue;
+        const d = Math.hypot(u.x - w.x, u.y - w.y);
+        // Harvesters create stronger vibration
+        const effectiveD = u.type === 'harvester' ? d * 0.75 : d;
+        if (effectiveD < bestD) {
+          bestD = effectiveD;
+          prey = u;
+        }
       }
     }
 
@@ -1784,7 +1806,8 @@ export function issueMoveOrAttackCommand(
   worldX: number,
   worldY: number,
   attackMove: boolean,
-  cb?: SimCallbacks
+  cb?: SimCallbacks,
+  queueWaypoint = false
 ): void {
   if (selectedUnits.length === 0) return;
 
@@ -1832,29 +1855,33 @@ export function issueMoveOrAttackCommand(
   selectedUnits.forEach((u, idx) => {
     const def = UNITS[u.type];
 
-    if (u.type === 'harvester') {
+    if (u.type === 'harvester' && !queueWaypoint) {
       if (clickedFriendlyBuilding?.type === 'refinery') {
         u.order = 'return_spice';
         u.path = [];
+        u.waypoints = [];
         return;
       }
       if (clickedFriendlyBuilding?.type === 'repair_pad') {
         u.order = 'repair';
         u.path = [];
+        u.waypoints = [];
         return;
       }
       if (clickedTile && clickedTile.spice > 0) {
         u.order = 'harvest';
         u.targetX = worldX;
         u.targetY = worldY;
+        u.waypoints = [];
         u.path = findPath(state, u.x, u.y, worldX, worldY, false);
         return;
       }
     }
 
-    if (clickedFriendlyBuilding?.type === 'repair_pad' && !def.isInfantry) {
+    if (clickedFriendlyBuilding?.type === 'repair_pad' && !def.isInfantry && !queueWaypoint) {
       u.order = 'repair';
       u.path = [];
+      u.waypoints = [];
       return;
     }
 
@@ -1862,17 +1889,24 @@ export function issueMoveOrAttackCommand(
       u.order = 'attack';
       u.targetEntityId = clickedEnemyId;
       u.path = [];
+      u.waypoints = [];
       u.pathRecalcTimer = 0;
       return;
     }
 
     const row = Math.floor(idx / cols);
     const col = idx % cols;
-    const offsetX = (col - (cols - 1) / 2) * 1.05;
-    const offsetY = (row - (Math.ceil(selectedUnits.length / cols) - 1) / 2) * 1.05;
+    const offsetX = (col - (cols - 1) / 2) * 1.15;
+    const offsetY = (row - (Math.ceil(selectedUnits.length / cols) - 1) / 2) * 1.15;
     const destX = Math.max(0.8, Math.min(state.mapWidth - 0.8, worldX + offsetX));
     const destY = Math.max(0.8, Math.min(state.mapHeight - 0.8, worldY + offsetY));
 
+    if (queueWaypoint && (u.order === 'move' || u.order === 'attack_move')) {
+      u.waypoints.push({ x: destX, y: destY, attackMove });
+      return;
+    }
+
+    u.waypoints = [];
     u.order = attackMove ? 'attack_move' : 'move';
     u.targetEntityId = null;
     u.targetX = destX;
@@ -1887,6 +1921,83 @@ export function issueMoveOrAttackCommand(
     kind: clickedEnemyId !== null || attackMove ? 'attack' : 'move',
     age: 0,
     maxAge: 0.8,
+  });
+  cb?.onSound?.('command');
+}
+
+export function computeLineFormationSlots(
+  count: number,
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  mapWidth: number,
+  mapHeight: number
+): Array<{ x: number; y: number }> {
+  if (count <= 1) {
+    return [{ x: Math.max(0.8, Math.min(mapWidth - 0.8, startX)), y: Math.max(0.8, Math.min(mapHeight - 0.8, startY)) }];
+  }
+  const dx = endX - startX;
+  const dy = endY - startY;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  // Normal perpendicular to line for multi-rank formations when many units are dragged tightly
+  const nx = -uy;
+  const ny = ux;
+  const spacing = 1.15;
+  const maxPerRow = Math.max(2, Math.floor(len / spacing) + 1);
+  const slots: Array<{ x: number; y: number }> = [];
+
+  for (let i = 0; i < count; i++) {
+    const row = Math.floor(i / maxPerRow);
+    const col = i % maxPerRow;
+    const inThisRow = Math.min(maxPerRow, count - row * maxPerRow);
+    const t = inThisRow <= 1 ? 0.5 : col / (inThisRow - 1);
+    const px = startX + dx * t - nx * row * spacing;
+    const py = startY + dy * t - ny * row * spacing;
+    slots.push({
+      x: Math.max(0.8, Math.min(mapWidth - 0.8, px)),
+      y: Math.max(0.8, Math.min(mapHeight - 0.8, py)),
+    });
+  }
+  return slots;
+}
+
+export function issueFormationCommand(
+  state: GameState,
+  selectedUnits: Unit[],
+  slots: Array<{ x: number; y: number }>,
+  attackMove: boolean,
+  cb?: SimCallbacks,
+  queueWaypoint = false
+): void {
+  if (selectedUnits.length === 0 || slots.length === 0) return;
+
+  // Sort units left-to-right along formation axis to minimize crossing paths
+  selectedUnits.forEach((u, idx) => {
+    const slot = slots[Math.min(idx, slots.length - 1)];
+    const def = UNITS[u.type];
+    if (queueWaypoint && (u.order === 'move' || u.order === 'attack_move')) {
+      u.waypoints.push({ x: slot.x, y: slot.y, attackMove });
+      return;
+    }
+    u.waypoints = [];
+    u.order = attackMove ? 'attack_move' : 'move';
+    u.targetEntityId = null;
+    u.targetX = slot.x;
+    u.targetY = slot.y;
+    u.path = findPath(state, u.x, u.y, slot.x, slot.y, !!def.isInfantry);
+    u.pathRecalcTimer = 0.6;
+  });
+
+  const mid = slots[Math.floor(slots.length / 2)];
+  state.markers.push({
+    x: mid.x,
+    y: mid.y,
+    kind: attackMove ? 'attack' : 'move',
+    age: 0,
+    maxAge: 0.85,
   });
   cb?.onSound?.('command');
 }

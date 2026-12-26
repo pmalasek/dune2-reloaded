@@ -171,6 +171,7 @@ export interface Building {
   maxHp: number;
   onConcreteRatio: number;
   turretAngle: number;
+  recoil: number;
   cooldown: number;
   repairing: boolean;
   rallyX: number;
@@ -206,6 +207,7 @@ export interface Unit {
   vy: number;
   angle: number;
   turretAngle: number;
+  recoil: number;
   hp: number;
   maxHp: number;
   order: UnitOrderType;
@@ -213,6 +215,7 @@ export interface Unit {
   targetY: number;
   targetEntityId: number | null;
   path: Array<{ x: number; y: number }>;
+  waypoints: Array<{ x: number; y: number; attackMove: boolean }>;
   pathRecalcTimer: number;
   cooldown: number;
   spiceLoad: number;
@@ -408,8 +411,16 @@ export interface GameState {
     x: number; // world center in tiles
     y: number;
     zoom: number;
+    targetZoom: number;
+    vx: number;
+    vy: number;
+    yaw: number; // 3D camera azimuth angle in radians
+    targetYaw: number;
+    pitch: number; // 3D camera elevation pitch angle in radians
+    targetPitch: number;
   };
   fogDirty: boolean;
   minimapDirty: boolean;
+  terrainDirtyTiles: Array<{ x: number; y: number }>;
   screenShake: number;
 }

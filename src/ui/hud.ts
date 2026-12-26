@@ -1,4 +1,4 @@
-import { BUILDING_ORDER, BUILDINGS, HOUSES, UNIT_ORDER, UNITS } from '../data/definitions';
+import { BUILDING_ORDER, BUILDINGS, HOUSES, UNIT_ORDER, UNITS, WEAPONS } from '../data/definitions';
 import {
   canBuildBuilding,
   canBuildUnit,
@@ -19,9 +19,10 @@ export class GameHud {
   private sprites: SpriteBank;
   private activeTab: 'buildings' | 'units' = 'buildings';
   private lastBuildSignature = '';
+  private hoverTooltipHtml = '';
 
-  // Cached DOM references
   public mainCanvas!: HTMLCanvasElement;
+  public overlayCanvas!: HTMLCanvasElement;
   public minimapCanvas!: HTMLCanvasElement;
   private creditsEl!: HTMLElement;
   private spiceBarEl!: HTMLElement;
@@ -29,6 +30,7 @@ export class GameHud {
   private objectiveEl!: HTMLElement;
   private alertEl!: HTMLElement;
   private modeBannerEl!: HTMLElement;
+  private quickBarEl!: HTMLElement;
   private buildGridEl!: HTMLElement;
   private inspectorEl!: HTMLElement;
   private superBtnEl!: HTMLButtonElement;
@@ -38,6 +40,7 @@ export class GameHud {
   private speedBtn!: HTMLButtonElement;
   private muteBtn!: HTMLButtonElement;
   private musicBtn!: HTMLButtonElement;
+  private edgeBtn!: HTMLButtonElement;
 
   private callbacks: {
     onExitToMap: () => void;
@@ -45,8 +48,13 @@ export class GameHud {
     onCycleSpeed: () => void;
     onToggleMute: () => void;
     onToggleMusic: () => void;
+    onToggleEdgeScroll: () => void;
+    onResetCamera3D: () => void;
     onOpenHelp: () => void;
     onJumpCamera: (x: number, y: number) => void;
+    onSelectAllArmy: () => void;
+    onCycleHarvester: () => void;
+    onSelectControlGroup: (num: number) => void;
     simCallbacks: SimCallbacks;
   };
 
@@ -62,19 +70,28 @@ export class GameHud {
     this.mount(state);
   }
 
+  public toggleBuildTab(): void {
+    this.activeTab = this.activeTab === 'buildings' ? 'units' : 'buildings';
+    this.tabBuildingsBtn.classList.toggle('active', this.activeTab === 'buildings');
+    this.tabUnitsBtn.classList.toggle('active', this.activeTab === 'units');
+    this.lastBuildSignature = '';
+  }
+
   private mount(state: GameState): void {
     const hDef = HOUSES[state.playerHouse];
     this.root.innerHTML = `
       <div class="game-shell" style="--house-color:${hDef.color}">
         <header class="game-topbar">
           <div class="topbar-group">
-            <strong style="color:${hDef.colorLight};letter-spacing:0.06em;">${hDef.name}</strong>
+            <strong style="color:${hDef.colorLight};letter-spacing:0.08em;">${hDef.name}</strong>
             <span style="color:var(--text-dim);">Mise ${state.mission.level}: ${state.mission.title}</span>
             <div class="objective-pill" id="hud-objective"></div>
           </div>
           <div class="topbar-group">
             <button class="topbar-btn" id="btn-pause">⏸ Pauza</button>
             <button class="topbar-btn" id="btn-speed">1.0×</button>
+            <button class="topbar-btn" id="btn-cam-reset" title="Resetovat 3D kameru (R) • Otáčení: Alt+tažení nebo Z/C">🎥 3D (R)</button>
+            <button class="topbar-btn" id="btn-edge" title="Posun kamery u okrajů obrazovky">↔ Okraje</button>
             <button class="topbar-btn" id="btn-mute">🔊 Zvuk</button>
             <button class="topbar-btn" id="btn-music">🎵 Hudba</button>
             <button class="topbar-btn" id="btn-help">? Ovládání</button>
@@ -84,7 +101,9 @@ export class GameHud {
 
         <div class="viewport-wrap">
           <canvas id="game-canvas"></canvas>
+          <canvas id="hud-overlay-canvas"></canvas>
           <div class="alert-ticker" id="hud-alerts"></div>
+          <div class="quick-army-bar" id="hud-quick-bar"></div>
           <div class="mode-banner" id="hud-mode-banner" style="display:none;"></div>
         </div>
 
@@ -103,14 +122,14 @@ export class GameHud {
           </div>
 
           <div class="minimap-frame">
-            <canvas id="minimap-canvas" width="254" height="162"></canvas>
+            <canvas id="minimap-canvas" width="268" height="170"></canvas>
           </div>
 
           <button class="superweapon-btn" id="btn-superweapon" style="display:none;"></button>
 
           <div class="build-tabs">
             <button class="tab-btn active" id="tab-buildings">Budovy</button>
-            <button class="tab-btn" id="tab-units">Jednotky</button>
+            <button class="tab-btn" id="tab-units">Jednotky (Tab)</button>
           </div>
 
           <div class="build-grid" id="hud-build-grid"></div>
@@ -121,6 +140,7 @@ export class GameHud {
     `;
 
     this.mainCanvas = this.root.querySelector('#game-canvas')!;
+    this.overlayCanvas = this.root.querySelector('#hud-overlay-canvas')!;
     this.minimapCanvas = this.root.querySelector('#minimap-canvas')!;
     this.creditsEl = this.root.querySelector('#hud-credits')!;
     this.spiceBarEl = this.root.querySelector('#hud-spice-bar')!;
@@ -128,6 +148,7 @@ export class GameHud {
     this.objectiveEl = this.root.querySelector('#hud-objective')!;
     this.alertEl = this.root.querySelector('#hud-alerts')!;
     this.modeBannerEl = this.root.querySelector('#hud-mode-banner')!;
+    this.quickBarEl = this.root.querySelector('#hud-quick-bar')!;
     this.buildGridEl = this.root.querySelector('#hud-build-grid')!;
     this.inspectorEl = this.root.querySelector('#hud-inspector')!;
     this.superBtnEl = this.root.querySelector('#btn-superweapon')!;
@@ -137,6 +158,7 @@ export class GameHud {
     this.speedBtn = this.root.querySelector('#btn-speed')!;
     this.muteBtn = this.root.querySelector('#btn-mute')!;
     this.musicBtn = this.root.querySelector('#btn-music')!;
+    this.edgeBtn = this.root.querySelector('#btn-edge')!;
 
     this.tabBuildingsBtn.addEventListener('click', () => {
       this.activeTab = 'buildings';
@@ -154,6 +176,8 @@ export class GameHud {
 
     this.pauseBtn.addEventListener('click', this.callbacks.onTogglePause);
     this.speedBtn.addEventListener('click', this.callbacks.onCycleSpeed);
+    this.root.querySelector('#btn-cam-reset')?.addEventListener('click', this.callbacks.onResetCamera3D);
+    this.edgeBtn.addEventListener('click', this.callbacks.onToggleEdgeScroll);
     this.muteBtn.addEventListener('click', this.callbacks.onToggleMute);
     this.musicBtn.addEventListener('click', this.callbacks.onToggleMusic);
     this.root.querySelector('#btn-help')?.addEventListener('click', this.callbacks.onOpenHelp);
@@ -166,15 +190,13 @@ export class GameHud {
     });
   }
 
-  public update(state: GameState, muted: boolean, musicOn: boolean): void {
+  public update(state: GameState, muted: boolean, musicOn: boolean, edgeScrollOn: boolean): void {
     const econ = state.playerEcon;
 
-    // Credits & spice capacity
     this.creditsEl.textContent = `${Math.round(econ.displayCredits)} / ${econ.spiceCapacity}`;
     const spicePct = Math.min(100, (econ.credits / Math.max(1, econ.spiceCapacity)) * 100);
     this.spiceBarEl.style.width = `${spicePct}%`;
 
-    // Power gauge
     const lowPower = econ.powerProduced < econ.powerConsumed;
     this.powerEl.textContent = `${econ.powerProduced} / ${econ.powerConsumed}`;
     this.powerEl.classList.toggle('low-power', lowPower);
@@ -185,10 +207,10 @@ export class GameHud {
       powerBar.style.background = lowPower ? '#ff4d4d' : '#4ee465';
     }
 
-    // Topbar buttons & objective
     this.pauseBtn.textContent = state.paused ? '▶ Pokračovat' : '⏸ Pauza';
     this.pauseBtn.classList.toggle('active', state.paused);
     this.speedBtn.textContent = `${state.gameSpeed.toFixed(1)}×`;
+    this.edgeBtn.classList.toggle('active', edgeScrollOn);
     this.muteBtn.textContent = muted ? '🔇 Ztlumeno' : '🔊 Zvuk';
     this.musicBtn.textContent = musicOn ? '🎵 Hudba ZAP' : '🎵 Hudba';
     this.musicBtn.classList.toggle('active', musicOn);
@@ -202,7 +224,6 @@ export class GameHud {
       this.objectiveEl.textContent = `Cíl: Zničit nepřítele (Budovy: ${eB}, Jednotky: ${eU})`;
     }
 
-    // Mode banner
     if (state.placingBuilding) {
       this.modeBannerEl.style.display = 'block';
       this.modeBannerEl.textContent = `UMÍSTĚNÍ BUDOVY: ${BUILDINGS[state.placingBuilding].name} — Levé tl. položí, Pravé tl. zruší`;
@@ -211,12 +232,11 @@ export class GameHud {
       this.modeBannerEl.textContent = `SUPERZBRAŇ: ${HOUSES[state.playerHouse].superweaponName} — Klikněte na cílovou oblast`;
     } else if (state.attackMoveMode) {
       this.modeBannerEl.style.display = 'block';
-      this.modeBannerEl.textContent = `ÚTOK V POHYBU (Q) — Klikněte na cílovou pozici`;
+      this.modeBannerEl.textContent = `ÚTOK V POHYBU (Q) — Klikněte na cílovou pozici (Shift = řetězit body)`;
     } else {
       this.modeBannerEl.style.display = 'none';
     }
 
-    // Palace Superweapon Button
     const palace = state.buildings.find((b) => b.team === 'player' && b.type === 'palace');
     if (palace) {
       this.superBtnEl.style.display = 'block';
@@ -230,14 +250,56 @@ export class GameHud {
       this.superBtnEl.style.display = 'none';
     }
 
-    // Alert ticker
     this.renderAlerts(state);
-
-    // Build cards (re-render efficiently when status changes)
+    this.renderQuickArmyBar(state);
     this.renderBuildGrid(state);
-
-    // Selected entity inspector
     this.renderInspector(state);
+  }
+
+  private renderQuickArmyBar(state: GameState): void {
+    const combatCount = state.units.filter(
+      (u) => u.team === 'player' && u.type !== 'harvester' && u.type !== 'mcv'
+    ).length;
+    const harvs = state.units.filter((u) => u.team === 'player' && u.type === 'harvester');
+    const idleHarv = harvs.filter((h) => h.order === 'idle').length;
+
+    const groups = new Map<number, number>();
+    for (const u of state.units) {
+      if (u.team === 'player' && u.controlGroup !== null) {
+        groups.set(u.controlGroup, (groups.get(u.controlGroup) ?? 0) + 1);
+      }
+    }
+    const groupEntries = [...groups.entries()].sort((a, b) => a[0] - b[0]);
+    const sig = `${combatCount}|${harvs.length}|${idleHarv}|${groupEntries.map(([k, v]) => `${k}:${v}`).join(',')}`;
+    if (this.quickBarEl.dataset.sig === sig) return;
+    this.quickBarEl.dataset.sig = sig;
+
+    this.quickBarEl.innerHTML = '';
+
+    const armyBtn = document.createElement('button');
+    armyBtn.className = 'quick-pill';
+    armyBtn.innerHTML = `<span class="pill-key">F2</span> Armáda <strong>${combatCount}</strong>`;
+    armyBtn.title = 'Vybrat všechny bojové jednotky (F2)';
+    armyBtn.addEventListener('click', this.callbacks.onSelectAllArmy);
+    this.quickBarEl.appendChild(armyBtn);
+
+    if (harvs.length > 0) {
+      const hBtn = document.createElement('button');
+      hBtn.className = `quick-pill${idleHarv > 0 ? ' warn' : ''}`;
+      hBtn.innerHTML = `<span class="pill-key">.</span> Harvester <strong>${harvs.length}</strong>${idleHarv > 0 ? ` (${idleHarv} stojí)` : ''}`;
+      hBtn.title = 'Přepnout na Harvester (tečka .)';
+      hBtn.addEventListener('click', this.callbacks.onCycleHarvester);
+      this.quickBarEl.appendChild(hBtn);
+    }
+
+    for (const [num, count] of groupEntries) {
+      const gBtn = document.createElement('button');
+      gBtn.className = 'quick-pill group';
+      gBtn.innerHTML = `<span class="pill-key">${num}</span> ×${count}`;
+      gBtn.title = `Skupina ${num} (dvojklik vycentruje)`;
+      gBtn.addEventListener('click', () => this.callbacks.onSelectControlGroup(num));
+      this.quickBarEl.appendChild(gBtn);
+    }
   }
 
   private renderAlerts(state: GameState): void {
@@ -281,15 +343,27 @@ export class GameHud {
         const activeProgress = econ.buildingQueue[0]?.type === bType ? econ.buildingQueue[0].progress : 0;
         const card = document.createElement('div');
         card.className = `build-card${isReady ? ' ready' : ''}${econ.credits < def.cost && !isReady ? ' unaffordable' : ''}`;
-        card.title = `${def.name} (${def.cost} kr.)\n${def.description}\nLevé tl.: postavit/umístit • Pravé tl.: zrušit`;
         card.innerHTML = `
           <img src="${this.sprites.getBuildingIcon(bType, state.playerHouse)}" alt="${def.shortName}"/>
           <div class="b-name">${def.shortName}</div>
-          <div class="b-cost">${def.cost}</div>
+          <div class="b-cost">${def.cost} kr.</div>
           ${activeProgress > 0 ? `<div class="b-progress" style="transform:scaleY(${activeProgress})"></div>` : ''}
           ${queuedCount > 0 ? `<div class="b-badge">×${queuedCount}</div>` : ''}
           ${isReady ? `<div class="b-ready-tag">UMÍSTIT!</div>` : ''}
         `;
+        card.addEventListener('mouseenter', () => {
+          const pwr = def.power > 0 ? `+${def.power} energie` : def.power < 0 ? `${def.power} energie` : '0 energie';
+          this.hoverTooltipHtml = `
+            <div class="inspector-title"><span>${def.name}</span><span>${def.cost} kr.</span></div>
+            <div class="stat-chips"><span>HP ${def.hp}</span><span>${pwr}</span><span>${def.buildTime}s</span></div>
+            <div style="color:var(--text-dim);font-size:0.72rem;line-height:1.35;">${def.description}</div>
+          `;
+          this.inspectorEl.dataset.sig = '';
+        });
+        card.addEventListener('mouseleave', () => {
+          this.hoverTooltipHtml = '';
+          this.inspectorEl.dataset.sig = '';
+        });
         card.addEventListener('click', () => {
           if (econ.readyBuilding === bType) {
             state.placingBuilding = bType;
@@ -333,14 +407,26 @@ export class GameHud {
         const activeProgress = q[0]?.type === uType ? q[0].progress : 0;
         const card = document.createElement('div');
         card.className = `build-card${econ.credits < def.cost ? ' unaffordable' : ''}`;
-        card.title = `${def.name} (${def.cost} kr.)\n${def.description}\nLevé tl.: přidat do fronty • Pravé tl.: zrušit`;
         card.innerHTML = `
           <img src="${this.sprites.getUnitIcon(uType, state.playerHouse)}" alt="${def.shortName}"/>
           <div class="b-name">${def.shortName}</div>
-          <div class="b-cost">${def.cost}</div>
+          <div class="b-cost">${def.cost} kr.</div>
           ${activeProgress > 0 ? `<div class="b-progress" style="transform:scaleY(${activeProgress})"></div>` : ''}
           ${count > 0 ? `<div class="b-badge">×${count}</div>` : ''}
         `;
+        card.addEventListener('mouseenter', () => {
+          const dmg = def.weapon ? `Útok ${WEAPONS[def.weapon].damage}` : 'Těžba / Podpora';
+          this.hoverTooltipHtml = `
+            <div class="inspector-title"><span>${def.name}</span><span>${def.cost} kr.</span></div>
+            <div class="stat-chips"><span>HP ${def.hp}</span><span>${dmg}</span><span>Rychl. ${def.speed.toFixed(1)}</span></div>
+            <div style="color:var(--text-dim);font-size:0.72rem;line-height:1.35;">${def.description}</div>
+          `;
+          this.inspectorEl.dataset.sig = '';
+        });
+        card.addEventListener('mouseleave', () => {
+          this.hoverTooltipHtml = '';
+          this.inspectorEl.dataset.sig = '';
+        });
         card.addEventListener('click', () => {
           queueUnit(state, uType, this.callbacks.simCallbacks);
           this.lastBuildSignature = '';
@@ -356,6 +442,14 @@ export class GameHud {
   }
 
   private renderInspector(state: GameState): void {
+    if (this.hoverTooltipHtml) {
+      if (this.inspectorEl.dataset.sig !== 'hover') {
+        this.inspectorEl.dataset.sig = 'hover';
+        this.inspectorEl.innerHTML = this.hoverTooltipHtml;
+      }
+      return;
+    }
+
     const selUnits = state.units.filter((u) => u.selected && u.team === 'player');
     const selBuilding = state.buildings.find((b) => b.selected && b.team === 'player');
 
@@ -386,11 +480,11 @@ export class GameHud {
     } else if (selUnits.length > 1) {
       this.inspectorEl.innerHTML = `
         <div class="inspector-title">
-          <span>Vybrána skupina jednotek</span>
-          <span>${selUnits.length}×</span>
+          <span>Bojová skupina</span>
+          <span>${selUnits.length}× jednotek</span>
         </div>
         <div style="color:var(--text-dim);font-size:0.72rem;">
-          Pravé tlačítko: pohyb/útok • Ctrl+1..9: uložit skupinu
+          Tažení pravým tl.: rozestavení do linie • Shift+pravé tl.: fronta bodů
         </div>
         <div class="inspector-actions" id="insp-actions"></div>
       `;
@@ -401,7 +495,7 @@ export class GameHud {
       this.inspectorEl.innerHTML = `
         <div class="inspector-title"><span>Velitelský přehled</span></div>
         <div style="color:var(--text-dim);font-size:0.72rem;line-height:1.4;">
-          Vyberte jednotky tažením myši nebo klikněte na budovu. Pravým tlačítkem vydávejte rozkazy.
+          Najeďte myší na kartu pro statistiky. Tažením pravého tlačítka rozestavíte armádu do bojové linie.
         </div>
       `;
     }
@@ -426,6 +520,7 @@ export class GameHud {
       for (const u of units) {
         u.order = 'idle';
         u.path = [];
+        u.waypoints = [];
         u.targetEntityId = null;
       }
     });

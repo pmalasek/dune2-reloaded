@@ -247,9 +247,17 @@ export function createInitialGameState(mission: MissionConfig): GameState {
       x: playerBaseX + 2,
       y: playerBaseY + 2,
       zoom: 1.0,
+      targetZoom: 1.0,
+      vx: 0,
+      vy: 0,
+      yaw: 0,
+      targetYaw: 0,
+      pitch: 0.92,
+      targetPitch: 0.92,
     },
     fogDirty: true,
     minimapDirty: true,
+    terrainDirtyTiles: [],
     screenShake: 0,
   };
 
@@ -288,6 +296,7 @@ export function createInitialGameState(mission: MissionConfig): GameState {
       maxHp: def.hp,
       onConcreteRatio: 1,
       turretAngle: team === 'player' ? Math.PI * 0.25 : -Math.PI * 0.75,
+      recoil: 0,
       cooldown: 0,
       repairing: false,
       rallyX: clampedX + def.width / 2 + (team === 'player' ? 2.5 : -2.5),
@@ -339,6 +348,7 @@ export function createInitialGameState(mission: MissionConfig): GameState {
       vy: 0,
       angle: team === 'player' ? Math.PI * 0.25 : -Math.PI * 0.75,
       turretAngle: team === 'player' ? Math.PI * 0.25 : -Math.PI * 0.75,
+      recoil: 0,
       hp: def.hp,
       maxHp: def.hp,
       order: type === 'harvester' ? 'harvest' : 'idle',
@@ -346,6 +356,7 @@ export function createInitialGameState(mission: MissionConfig): GameState {
       targetY: sy,
       targetEntityId: null,
       path: [],
+      waypoints: [],
       pathRecalcTimer: 0,
       cooldown: 0,
       spiceLoad: 0,
@@ -393,11 +404,14 @@ export function createInitialGameState(mission: MissionConfig): GameState {
     for (let i = 0; i < mission.wormCount; i++) {
       let wx = Math.floor(w * (i === 0 ? 0.5 : 0.35));
       let wy = Math.floor(h * (i === 0 ? 0.5 : 0.65));
-      for (let tries = 0; tries < 50; tries++) {
-        const cx = rng.int(10, w - 11);
-        const cy = rng.int(10, h - 11);
+      for (let tries = 0; tries < 60; tries++) {
+        const cx = rng.int(12, w - 13);
+        const cy = rng.int(12, h - 13);
         const t = state.tiles[cy * w + cx].terrain;
-        if (t === 'sand' || t === 'dunes' || t === 'spice_thin') {
+        const farFromBases =
+          Math.hypot(cx - playerBaseX, cy - playerBaseY) > 20 &&
+          Math.hypot(cx - enemyBaseX, cy - enemyBaseY) > 16;
+        if (farFromBases && (t === 'sand' || t === 'dunes' || t === 'spice_thin')) {
           wx = cx;
           wy = cy;
           break;

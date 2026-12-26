@@ -4,42 +4,35 @@ import { CampaignProgress, GameState, HouseId, PlayableHouseId } from '../types'
 
 export function houseEmblemSvg(house: PlayableHouseId): string {
   const h = HOUSES[house];
-  if (house === 'atreides') {
-    return `<svg viewBox="0 0 100 100" class="house-crest">
-      <polygon points="50,4 94,25 84,84 50,96 16,84 6,25" fill="${h.colorDark}" stroke="${h.colorLight}" stroke-width="3"/>
-      <path d="M50 18 L66 36 L82 34 L67 54 L76 74 L50 64 L24 74 L33 54 L18 34 L34 36 Z" fill="#f5d16e" stroke="#1b1409" stroke-width="2"/>
-      <circle cx="50" cy="40" r="6" fill="${h.colorDark}"/>
-    </svg>`;
-  }
-  if (house === 'harkonnen') {
-    return `<svg viewBox="0 0 100 100" class="house-crest">
-      <polygon points="50,4 94,25 84,84 50,96 16,84 6,25" fill="${h.colorDark}" stroke="${h.colorLight}" stroke-width="3"/>
-      <path d="M22 38 C16 20 35 16 42 32 L50 26 L58 32 C65 16 84 20 78 38 C74 48 64 46 62 56 L50 78 L38 56 C36 46 26 48 22 38 Z" fill="#e6e6e6" stroke="#260909" stroke-width="2"/>
-      <circle cx="42" cy="48" r="3.5" fill="#ff3b3b"/>
-      <circle cx="58" cy="48" r="3.5" fill="#ff3b3b"/>
-    </svg>`;
-  }
-  return `<svg viewBox="0 0 100 100" class="house-crest">
-    <polygon points="50,4 94,25 84,84 50,96 16,84 6,25" fill="${h.colorDark}" stroke="${h.colorLight}" stroke-width="3"/>
-    <path d="M50 18 C68 18 76 34 64 48 C54 58 68 68 50 82 C32 68 46 58 36 48 C24 34 32 18 50 18 Z" fill="#ffd666" stroke="#0d2614" stroke-width="2"/>
-    <circle cx="43" cy="34" r="3" fill="#0d2614"/>
-    <circle cx="57" cy="34" r="3" fill="#0d2614"/>
-    <path d="M46 44 L50 54 L54 44" fill="none" stroke="#ff4d4d" stroke-width="2.5"/>
-  </svg>`;
+  return `<img src="/assets/crest-${house}.jpg" alt="${h.name}" class="house-crest-img" />`;
 }
 
-function mentatPortraitSvg(house: PlayableHouseId): string {
+function mentatPortraitHtml(house: PlayableHouseId): string {
   const h = HOUSES[house];
-  return `<svg viewBox="0 0 80 80" class="mentat-avatar">
-    <rect width="80" height="80" fill="#18130e"/>
-    <circle cx="40" cy="42" r="26" fill="${h.colorDark}" opacity="0.45"/>
-    <path d="M16 78 C20 56 60 56 64 78 Z" fill="${h.color}"/>
-    <ellipse cx="40" cy="34" rx="15" ry="18" fill="#d9b38c"/>
-    <path d="M25 28 C27 14 53 14 55 28 C50 22 30 22 25 28 Z" fill="${house === 'atreides' ? '#c8cfd6' : house === 'harkonnen' ? '#3d1d1d' : '#243b2a'}"/>
-    <rect x="31" y="31" width="6" height="3" fill="${house === 'ordos' ? '#5cff7a' : '#222'}"/>
-    <rect x="43" y="31" width="6" height="3" fill="${house === 'ordos' ? '#5cff7a' : '#222'}"/>
-    <path d="M35 44 Q40 47 45 44" stroke="#633e2b" stroke-width="2" fill="none"/>
-    <rect x="28" y="61" width="24" height="5" fill="#e8b642"/>
+  if (house === 'atreides' || house === 'harkonnen') {
+    return `<img src="/assets/mentat-${house}.jpg" alt="${h.mentatName}" class="mentat-avatar-img" />`;
+  }
+  return `<svg viewBox="0 0 100 100" class="mentat-avatar-img">
+    <defs>
+      <radialGradient id="ordBg" cx="50%" cy="40%" r="60%">
+        <stop offset="0%" stop-color="#1f4d2e"/>
+        <stop offset="100%" stop-color="#09120c"/>
+      </radialGradient>
+      <linearGradient id="ordCloak" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#2b8249"/>
+        <stop offset="100%" stop-color="#0d2b18"/>
+      </linearGradient>
+    </defs>
+    <rect width="100" height="100" fill="url(#ordBg)"/>
+    <path d="M12 100 C18 64 82 64 88 100 Z" fill="url(#ordCloak)" stroke="#d4a64a" stroke-width="2"/>
+    <path d="M22 50 C20 14 80 14 78 50 L70 72 L30 72 Z" fill="#133620" stroke="#4ac973" stroke-width="1.5"/>
+    <ellipse cx="50" cy="46" rx="16" ry="20" fill="#c7a582"/>
+    <path d="M34 38 C38 24 62 24 66 38 C58 31 42 31 34 38 Z" fill="#102418"/>
+    <rect x="36" y="42" width="11" height="6" rx="2" fill="#5cff7a" opacity="0.9"/>
+    <circle cx="41.5" cy="45" r="2" fill="#ffffff"/>
+    <rect x="54" y="43" width="9" height="4" rx="1" fill="#1d2420"/>
+    <path d="M43 58 Q50 61 57 58" stroke="#63402c" stroke-width="2" fill="none"/>
+    <polygon points="50,70 58,82 50,90 42,82" fill="#e8b642"/>
   </svg>`;
 }
 
@@ -133,15 +126,14 @@ export function renderCampaignMapScreen(
         <div class="arrakis-map-wrap">
           <svg viewBox="0 0 1000 580" class="arrakis-svg">
             <defs>
-              <radialGradient id="planetBg" cx="50%" cy="48%" r="54%">
-                <stop offset="0%" stop-color="#c9904a"/>
-                <stop offset="68%" stop-color="#8c5823"/>
-                <stop offset="100%" stop-color="#2b180b"/>
-              </radialGradient>
+              <clipPath id="planetClip">
+                <rect x="20" y="20" width="960" height="540" rx="22"/>
+              </clipPath>
             </defs>
-            <rect x="20" y="20" width="960" height="540" rx="22" fill="url(#planetBg)" stroke="#705434" stroke-width="4"/>
+            <image href="/assets/arrakis-map.jpg" x="20" y="20" width="960" height="540" preserveAspectRatio="xMidYMid slice" clip-path="url(#planetClip)"/>
+            <rect x="20" y="20" width="960" height="540" rx="22" fill="rgba(18, 10, 4, 0.22)" stroke="#a68148" stroke-width="4"/>
             <!-- Subtle tactical latitude/longitude grid -->
-            <g stroke="rgba(255, 224, 150, 0.12)" stroke-width="1">
+            <g stroke="rgba(255, 224, 150, 0.16)" stroke-width="1">
               <line x1="20" y1="150" x2="980" y2="150"/>
               <line x1="20" y1="290" x2="980" y2="290"/>
               <line x1="20" y1="430" x2="980" y2="430"/>
@@ -164,7 +156,7 @@ export function renderCampaignMapScreen(
               ].join(' ');
               return `
                 <g data-region-level="${reg.level}" role="button" tabindex="${isUnlocked ? 0 : -1}" aria-label="${reg.level}. ${reg.name}">
-                  <polygon points="${pts}" fill="${getRegionOwnerColor(reg.level)}" fill-opacity="${isDone ? 0.85 : 0.72}" class="${cls}"/>
+                  <polygon points="${pts}" fill="${getRegionOwnerColor(reg.level)}" fill-opacity="${isDone ? 0.56 : isUnlocked ? 0.42 : 0.34}" class="${cls}"/>
                   <text x="${reg.labelX}" y="${reg.labelY - 4}" class="region-label">${reg.level}. ${reg.name}</text>
                   <text x="${reg.labelX}" y="${reg.labelY + 14}" class="region-sub">
                     ${isDone ? '✓ DOBYTO' : isUnlocked ? '⚔ PŘIPRAVENO' : '🔒 UZAMČENO'}
@@ -177,7 +169,7 @@ export function renderCampaignMapScreen(
 
         <aside class="mentat-panel">
           <div class="mentat-header">
-            ${mentatPortraitSvg(house)}
+            ${mentatPortraitHtml(house)}
             <div>
               <div style="font-size:0.74rem;color:var(--amber);text-transform:uppercase;letter-spacing:0.1em;">
                 ${hDef.mentatTitle}
@@ -297,16 +289,18 @@ export function renderHelpModal(onClose: () => void): HTMLElement {
     <div class="modal-card">
       <h2>Ovládání a tipy velitele</h2>
       <div class="hotkey-grid">
-        <span class="kbd">Levé tlačítko</span><span>Výběr jednotky / budovy, tažením výběr více jednotek (Box-select)</span>
+        <span class="kbd">Levé tl. / tažení</span><span>Chytrý Box-Select (prioritizuje bojové jednotky před Harvestery)</span>
         <span class="kbd">Dvojklik</span><span>Vybere všechny viditelné jednotky stejného typu</span>
-        <span class="kbd">Pravé tlačítko</span><span>Pohyb, útok, těžba koření, oprava nebo Rally Point budovy</span>
+        <span class="kbd">Pravé tl. (klik)</span><span>Pohyb, útok, těžba koření, oprava nebo Rally Point budovy</span>
+        <span class="kbd">Pravé tl. (tažení)</span><span>Rozestaví vybranou armádu do bojové linie (náhled pozic)</span>
+        <span class="kbd">Shift + pravé tl.</span><span>Řetězení trasy (fronta bodů / waypoints)</span>
         <span class="kbd">Q + levé tl.</span><span>Attack-Move (útok v pohybu)</span>
-        <span class="kbd">Ctrl + 1..9</span><span>Uložení skupiny jednotek (1..9 vybere, dvojstisk vycentruje)</span>
-        <span class="kbd">WASD / Šipky</span><span>Posun kamery (kolečko myši = zoom, střední tl. = tahání)</span>
-        <span class="kbd">H</span><span>Vycentrovat na Stavební dvůr</span>
-        <span class="kbd">E</span><span>Rozložit MCV na skále / Autodestrukce Devastatora</span>
-        <span class="kbd">X / G</span><span>Stop / Hlídka (Guard)</span>
-        <span class="kbd">P / Mezerník</span><span>Pauza</span>
+        <span class="kbd">F2 / . (tečka)</span><span>Vybrat celou armádu / přepnout na Harvester</span>
+        <span class="kbd">Tab</span><span>Přepnout panel Budovy / Jednotky</span>
+        <span class="kbd">Ctrl + 1..9</span><span>Uložení skupiny (1..9 vybere, dvojstisk vycentruje)</span>
+        <span class="kbd">WASD / Mezerník+tah</span><span>Plynulá 3D kamera (kolečko = zoom, přepínač Okraje)</span>
+        <span class="kbd">Alt + tažení / Z, C</span><span>Otáčení 3D kamery 360° a náklon pohledu (R = reset 3D kamery)</span>
+        <span class="kbd">H / E / X / G / P</span><span>Stav. dvůr / Rozložit MCV / Stop / Hlídka / Pauza</span>
       </div>
       <p style="font-size:0.82rem;color:var(--text-dim);margin:8px 0 14px;">
         <strong>Tip Dune II:</strong> Budovy stavte na <em>skálu</em> – ideálně nejprve položte <em>Betonové desky</em>, aby budovy začínaly se 100 % HP. Píseční červi útočí jen na písku, na skálu se nedostanou!

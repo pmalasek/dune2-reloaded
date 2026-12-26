@@ -9,7 +9,7 @@ import {
   WeaponType,
 } from '../types';
 
-export const TILE_SIZE = 32;
+export const TILE_SIZE = 48;
 
 export const HOUSES: Record<HouseId, HouseDef> = {
   atreides: {
