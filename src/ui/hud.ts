@@ -433,10 +433,18 @@ export class GameHud {
     const buildings = this.activeTab === 'buildings';
     const selected = state.buildings.find(b => b.selected && b.team === 'player')?.type;
     const preferred = (type: UnitType) => Number(unitProducer(type, selected) === selected);
+    const ownedTypes = new Set(state.buildings.filter(b => b.team === 'player').map(b => b.type));
     const available: (UnitType | BuildingType)[] = buildings ? BUILDING_ORDER.filter(t => canBuildBuilding(state,t))
       : UNIT_ORDER.filter(t => canBuildUnit(state,t)).sort((a,b) => preferred(b) - preferred(a));
-    const showLocked = buildings && state.mission.level === 1 && !available.includes('refinery');
-    const sig = [this.activeTab, buildings ? null : selected, ...available, showLocked].join('|');
+    const lockedBuildings: BuildingType[] = buildings && ownedTypes.has('conyard')
+      ? BUILDING_ORDER.filter(t => {
+          const d = BUILDINGS[t];
+          return d.techLevel <= state.mission.techLevel &&
+            (!d.houses || d.houses.includes(state.playerHouse)) &&
+            !available.includes(t);
+        })
+      : [];
+    const sig = [this.activeTab, buildings ? null : selected, ...available, 'L', ...lockedBuildings].join('|');
     if (grid.dataset.sig !== sig) {
       const focus = grid.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.type : undefined;
       el['card-info'].hidden = true;
@@ -444,7 +452,7 @@ export class GameHud {
       grid.replaceChildren();
       this.cards = [];
       for (const type of available) this.addCard(type);
-      if (showLocked) this.addCard('refinery', true);
+      for (const type of lockedBuildings) this.addCard(type, true);
       if (focus) grid.querySelector<HTMLButtonElement>(`[data-type="${focus}"]`)?.focus({preventScroll:true});
       if (!grid.children.length) {
         const msg = document.createElement('p');
@@ -508,8 +516,14 @@ export class GameHud {
     const show = () => {
       const stats = building ? `Energie ${BUILDINGS[b].power}` :
         (def.weapon ? 'Útok ' + WEAPONS[def.weapon].damage : 'Podpora') + ' · Rychlost ' + UNITS[u].speed;
+      const missing = building && locked
+        ? (BUILDINGS[b].requires ?? [])
+            .filter(req => !state.buildings.some(item => item.team === 'player' && item.type === req))
+            .map(req => BUILDINGS[req].name)
+        : [];
+      const reqText = missing.length ? `<b>Vyžaduje: ${missing.join(', ')}.</b> ` : '';
       tip.innerHTML = `<b>${def.name} · ${def.cost} kr.</b><div>${def.hp} HP · ${stats} · ${def.buildTime} s</div>
-        ${locked ? 'Vyžaduje větrnou past.' : def.description}<div>${building ? 'Klikněte a umístěte na skálu – volný stavitel vyjede automaticky (armáda zůstane vybraná). Shift opakuje stavbu.' : BUILDINGS[producer!].name + ' · Pravým zrušíte objednávku.'}</div>`;
+        ${reqText}${def.description}<div>${building ? (locked ? 'Nejprve postavte chybějící budovu výše.' : 'Klikněte a umístěte na skálu – volný stavitel vyjede automaticky (armáda zůstane vybraná). Shift opakuje stavbu.') : BUILDINGS[producer!].name + ' · Pravým zrušíte objednávku.'}</div>`;
       tip.hidden = false;
       tip.style.top = Math.max(0, Math.min(innerHeight - tip.offsetHeight - 8, card.getBoundingClientRect().top)) + 'px';
     };

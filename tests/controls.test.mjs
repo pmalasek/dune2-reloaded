@@ -585,3 +585,89 @@ test('randomized seeds vary terrain & base corners and Skirmish FFA makes AI hou
   advance(ffa, 4);
   assert(t1.hp < hp1 && t2.hp < hp2, 'In FFA Skirmish, rival AI factions must shoot and damage each other');
 });
+
+test('advancing units stop at effective weapon range, destroy the enemy, then resume (while retreating still works)', () => {
+  const state = createInitialGameState(getMissionForHouse('atreides', 4));
+  // Clear a flat sandy test arena in the middle of the map
+  for (let y = 18; y <= 26; y++) {
+    for (let x = 14; x <= 38; x++) {
+      const t = state.tiles[y * state.mapWidth + x];
+      t.terrain = 'sand';
+      t.buildingId = null;
+      t.visible = true;
+      t.explored = true;
+    }
+  }
+  state.worms = [];
+  state.units = [];
+
+  const tank = sim.spawnUnit(state, 'combat_tank', 16, 22, 'player', 'atreides');
+  state.tiles[22 * state.mapWidth + 26].terrain = 'rock';
+  state.tiles[22 * state.mapWidth + 27].terrain = 'rock';
+  state.tiles[23 * state.mapWidth + 26].terrain = 'rock';
+  state.tiles[23 * state.mapWidth + 27].terrain = 'rock';
+  const enemy = sim.placeBuilding(state, 'silo', 26, 22, 'enemy', 'harkonnen', true);
+  assert(enemy);
+  enemy.hp = 60;
+
+  // Send tank toward ground PAST the enemy (plain right-click move)
+  sim.issueMoveOrAttackCommand(state, [tank], 34, 22, false);
+  assert.equal(tank.order, 'move');
+
+  // Advance until the tank engages the enemy -> it must stop near effective weapon range (~5.8), NOT drive onto x=26!
+  let engagedAtX = null;
+  for (let i = 0; i < 160; i++) {
+    sim.stepSimulation(state, 0.05);
+    if (enemy.hp < 60 && engagedAtX === null) {
+      engagedAtX = tank.x;
+    }
+    if (enemy.hp <= 0) break;
+  }
+  assert(engagedAtX !== null, 'Tank should fire at enemy blocking its advance');
+  const engageDist = Math.abs(enemy.tileX - engagedAtX);
+  assert(engageDist >= 5.0, `Tank drove too close before shooting (dist=${engageDist.toFixed(2)})`);
+  assert(enemy.hp <= 0, 'Tank should destroy the enemy in its path');
+
+  // After destroying the enemy, tank should automatically resume advancing toward x=34
+  advance(state, 6);
+  assert(tank.x > 29, `Expected tank to resume advancing past x=29 after kill, got x=${tank.x.toFixed(2)}`);
+
+  // Now verify RETREATING away from an enemy does NOT stop the tank!
+  const enemyBehind = sim.spawnUnit(state, 'infantry', tank.x + 3, 22, 'enemy', 'harkonnen');
+  const startRetreatX = tank.x;
+  sim.issueMoveOrAttackCommand(state, [tank], startRetreatX - 8, 22, false);
+  advance(state, 2);
+  assert(tank.x < startRetreatX - 3, `Retreating tank should keep moving away, not stop (x=${tank.x.toFixed(2)})`);
+  assert(enemyBehind.hp > 0);
+});
+
+test('idle and guarding units actively move into effective weapon range of nearby enemies', () => {
+  const state = createInitialGameState(getMissionForHouse('atreides', 4));
+  for (let y = 18; y <= 26; y++) {
+    for (let x = 14; x <= 38; x++) {
+      const t = state.tiles[y * state.mapWidth + x];
+      t.terrain = 'sand';
+      t.buildingId = null;
+      t.visible = true;
+      t.explored = true;
+    }
+  }
+  state.worms = [];
+  state.units = [];
+
+  // Place idle Combat Tank (range 5.8, sight 7) at distance 8.0 from a stationary enemy silo (outside weapon range!)
+  const tank = sim.spawnUnit(state, 'combat_tank', 18, 22, 'player', 'atreides');
+  tank.order = 'idle';
+  state.tiles[22 * state.mapWidth + 26].terrain = 'rock';
+  state.tiles[22 * state.mapWidth + 27].terrain = 'rock';
+  state.tiles[23 * state.mapWidth + 26].terrain = 'rock';
+  state.tiles[23 * state.mapWidth + 27].terrain = 'rock';
+  const silo = sim.placeBuilding(state, 'silo', 26, 22, 'enemy', 'harkonnen', true);
+  assert(silo);
+  silo.hp = 60;
+
+  advance(state, 5);
+  assert(tank.x > 19.5, `Idle tank should actively step forward into weapon range (x=${tank.x.toFixed(2)})`);
+  assert(tank.x < 21.5, `Idle tank should stop at weapon range instead of hugging enemy (x=${tank.x.toFixed(2)})`);
+  assert(silo.hp <= 0, 'Idle tank should destroy the nearby enemy once in range');
+});

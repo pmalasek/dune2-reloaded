@@ -1397,7 +1397,7 @@ function findNearestEnemyForUnit(
     if (!areHostile(state, u.team, b.team) || b.hp <= 0) continue;
     const bx = b.tileX + b.width * 0.5;
     const by = b.tileY + b.height * 0.5;
-    const d = Math.max(0, Math.hypot(bx - u.x, by - u.y) - Math.max(b.width, b.height) * 0.42);
+    const d = distToBuildingEdge(u.x, u.y, b);
     // Slightly prefer combat units over buildings unless closer or saboteur
     const score = u.type === 'saboteur' ? d * 0.5 : d + 0.8;
     if (d <= searchRange && (!best || score < best.dist)) {
@@ -1406,6 +1406,16 @@ function findNearestEnemyForUnit(
   }
 
   return best;
+}
+
+function distanceToTarget(
+  u: Unit,
+  target: NonNullable<ReturnType<typeof findEntityById>>
+): number {
+  if (target.kind === 'building') {
+    return distToBuildingEdge(u.x, u.y, target.entity);
+  }
+  return Math.hypot(target.x - u.x, target.y - u.y);
 }
 
 function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbacks): void {
@@ -1428,15 +1438,30 @@ function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbac
   }
 
   const wDef = WEAPONS[def.weapon];
+  const hadTarget = u.targetEntityId !== null;
   let target = findEntityById(state, u.targetEntityId);
   if (target && target.team !== 'neutral' && !areHostile(state, u.team, target.team)) {
     u.targetEntityId = null;
     target = null;
   }
+  // Target was just destroyed -> allow immediate resumption of advance without waiting on cooldown
+  if (hadTarget && !target) {
+    u.targetEntityId = null;
+    u.pathRecalcTimer = 0;
+  }
+
+  // If advancing on a target that's still out of weapon range during attack_move, switch to any closer threat ALREADY in range!
+  if (target && u.order === 'attack_move' && distanceToTarget(u, target) > wDef.range) {
+    const inRange = findNearestEnemyForUnit(state, u, wDef.range);
+    if (inRange && inRange.id !== target.entity.id) {
+      u.targetEntityId = inRange.id;
+      target = findEntityById(state, inRange.id);
+    }
+  }
 
   // Acquire target automatically if idle, guard, or attack-moving
   if (!target && (u.order === 'idle' || u.order === 'guard' || u.order === 'attack_move')) {
-    const aquireRange = u.order === 'attack_move' ? Math.max(wDef.range + 2.5, def.sight) : wDef.range + 1.5;
+    const aquireRange = Math.max(wDef.range + 3.0, def.sight);
     const found = findNearestEnemyForUnit(state, u, aquireRange);
     if (found) {
       u.targetEntityId = found.id;
@@ -1444,9 +1469,29 @@ function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbac
     }
   }
 
+  // Smart advance on plain right-click 'move': if an enemy enters effective weapon range AHEAD of our travel vector,
+  // stop at weapon range, destroy it, and then resume advancing! Retreating away (enemy behind us) never stops!
+  if (!target && u.order === 'move' && u.type !== 'saboteur') {
+    const destDx = u.targetX - u.x;
+    const destDy = u.targetY - u.y;
+    const destDist = Math.hypot(destDx, destDy);
+    if (destDist > 0.8) {
+      const found = findNearestEnemyForUnit(state, u, wDef.range);
+      if (found) {
+        const toEnemyX = found.x - u.x;
+        const toEnemyY = found.y - u.y;
+        const eDist = Math.hypot(toEnemyX, toEnemyY) || 1;
+        const forwardDot = (toEnemyX * destDx + toEnemyY * destDy) / (eDist * destDist);
+        if (forwardDot > 0.25) {
+          u.targetEntityId = found.id;
+          target = findEntityById(state, found.id);
+        }
+      }
+    }
+  }
+
   if (target) {
-    const extraR = target.kind === 'building' ? Math.max(target.entity.width, target.entity.height) * 0.45 : 0;
-    const dist = Math.hypot(target.x - u.x, target.y - u.y) - extraR;
+    const dist = distanceToTarget(u, target);
 
     if (dist <= wDef.range) {
       // Saboteur detonates on contact!
@@ -1456,10 +1501,8 @@ function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbac
         return;
       }
 
-      // Stop moving when engaging (except pure move order)
-      if (u.order !== 'move') {
-        u.path = [];
-      }
+      // Stop cleanly at effective weapon range until target is destroyed!
+      u.path = [];
 
       const aimAngle = Math.atan2(target.y - u.y, target.x - u.x);
       if (def.hasTurret) {
@@ -1493,9 +1536,13 @@ function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbac
         u.recoil = 1;
       }
       return;
-    } else if (u.order === 'attack' || u.order === 'attack_move') {
-      // Chase target
-      if (u.pathRecalcTimer <= 0) {
+    } else if (
+      u.order === 'attack' ||
+      u.order === 'attack_move' ||
+      ((u.order === 'idle' || u.order === 'guard') && dist <= Math.max(wDef.range + 4.5, def.sight + 2.5))
+    ) {
+      // Actively close in to effective weapon range (and stop once dist <= wDef.range)
+      if (u.pathRecalcTimer <= 0 || u.path.length === 0) {
         u.path = findPath(
           state,
           u.x,
@@ -1505,12 +1552,14 @@ function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbac
           !!def.isInfantry,
           target.kind === 'building' ? target.entity.id : null
         );
-        u.pathRecalcTimer = 0.85;
+        u.pathRecalcTimer = 0.75;
       }
       return;
     } else {
-      // Target moved out of idle range
+      // Target moved out of pursuit / weapon range
       u.targetEntityId = null;
+      target = null;
+      if (u.order === 'idle' || u.order === 'guard') u.path = [];
     }
   } else if (u.order === 'attack') {
     u.order = 'idle';
@@ -1981,9 +2030,9 @@ function applyDamageToUnit(state: GameState, u: Unit, amount: number, attackerTe
       pushAlert(state, 'Pozor! Náš těžař je pod palbou!', 'danger', u.x, u.y);
     }
   }
-  // Auto-retaliate if idle
-  if (u.order === 'idle' && UNITS[u.type].weapon && areHostile(state, u.team, attackerTeam)) {
-    const enemy = findNearestEnemyForUnit(state, u, 8);
+  // Auto-retaliate if idle or guarding
+  if ((u.order === 'idle' || u.order === 'guard') && UNITS[u.type].weapon && areHostile(state, u.team, attackerTeam)) {
+    const enemy = findNearestEnemyForUnit(state, u, 11);
     if (enemy) {
       u.targetEntityId = enemy.id;
     }
