@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { BUILDINGS, HOUSES, UNITS, WEAPONS } from '../data/definitions';
 import { checkPlacement, siteStatus } from '../engine/simulation';
-import { BuildingType, GameState, TerrainType } from '../types';
+import { BuildingType, GameState, HouseId, Team, TerrainType } from '../types';
 import { createArrakisEnvironment } from './materials3d';
 import {
   BuildingMesh3D,
@@ -852,12 +852,14 @@ export class GameRenderer3D {
     let footprint = 0;
     let beam = 0;
     const activeSites = new Set<number>();
-    const allSites: Array<{ site: typeof state.playerEcon.buildingQueue[number]; team: 'player' | 'enemy' }> = [
-      ...state.playerEcon.buildingQueue.map((site) => ({ site, team: 'player' as const })),
-      ...state.enemyEcon.buildingQueue.map((site) => ({ site, team: 'enemy' as const })),
+    const allSites: Array<{ site: typeof state.playerEcon.buildingQueue[number]; team: Team; house: HouseId }> = [
+      ...state.playerEcon.buildingQueue.map((site) => ({ site, team: 'player' as Team, house: state.playerHouse as HouseId })),
+      ...state.enemyFactions.flatMap((fac) =>
+        fac.econ.buildingQueue.map((site) => ({ site, team: fac.team as Team, house: fac.house }))
+      ),
     ];
-    for (const { site, team } of allSites) {
-      if (team === 'enemy') {
+    for (const { site, team, house } of allSites) {
+      if (team !== 'player') {
         const tile = state.tiles[site.tileY * state.mapWidth + site.tileX];
         if (!tile || !tile.explored) continue;
       }
@@ -866,7 +868,7 @@ export class GameRenderer3D {
       const cx = site.tileX + width / 2, cz = site.tileY + height / 2;
       const base = this.getHeightAt(cx, cz) + .06;
       const color =
-        team === 'enemy' ? 0xff6b4a : state.selectedSiteId === site.id ? 0x7affae : 0xffbd54;
+        team !== 'player' ? 0xff6b4a : state.selectedSiteId === site.id ? 0x7affae : 0xffbd54;
       const frame = (x: number, y: number, z: number, w: number, h: number, d: number, tint: number) => {
         const part = this.overlayMesh(this.scaffolding, beam++, () => new THREE.BoxGeometry());
         part.rotation.x = 0;
@@ -881,8 +883,7 @@ export class GameRenderer3D {
       } else {
         let preview = this.siteMeshes.get(site.id);
         if (!preview) {
-          const siteHouse = team === 'player' ? state.playerHouse : state.mission.enemyHouse;
-          preview = createBuildingMesh3D(site.type, siteHouse).group;
+          preview = createBuildingMesh3D(site.type, house).group;
           this.scene.add(preview);
           this.siteMeshes.set(site.id, preview);
         }
@@ -1074,7 +1075,7 @@ export class GameRenderer3D {
     for (const b of state.buildings) {
       if (!b.selected && b.hp >= b.maxHp) continue;
       const tile = state.tiles[b.tileY * state.mapWidth + b.tileX];
-      if (b.team === 'enemy' && (!tile || !tile.explored)) continue;
+      if (b.team !== 'player' && (!tile || !tile.explored)) continue;
       const cx = b.tileX + b.width * 0.5;
       const cz = b.tileY + b.height * 0.5;
       const p = this.worldToScreen(state, mainCanvas, cx, cz, 1.35);
@@ -1103,18 +1104,18 @@ export class GameRenderer3D {
     // Health bars, spice load bars & control group badges for units
     for (const u of state.units) {
       const tile = state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)];
-      if (u.team === 'enemy' && (!tile || !tile.visible)) continue;
-      if (u.team === 'enemy') {
+      if (u.team !== 'player' && (!tile || !tile.visible)) continue;
+      if (u.team !== 'player') {
         const pos = this.worldToScreen(state, mainCanvas,u.x,u.y,1.12);
         ctx.beginPath();
         ctx.moveTo(pos.x-5,pos.y-4);
         ctx.lineTo(pos.x+5,pos.y-4);
         ctx.lineTo(pos.x,pos.y+2);
         ctx.closePath();
-        ctx.strokeStyle = '#351719';
+        ctx.strokeStyle = '#1b1414';
         ctx.lineWidth = 2;
         ctx.stroke();
-        ctx.fillStyle = '#ff836a';
+        ctx.fillStyle = HOUSES[u.house]?.colorLight ?? '#ff836a';
         ctx.fill();
       }
       if (state.camera.zoom < 0.79) {
@@ -1123,7 +1124,7 @@ export class GameRenderer3D {
         ctx.font = 'bold 13px system-ui';
         ctx.lineWidth = 3;
         ctx.strokeStyle = '#101519';
-        ctx.fillStyle = u.team === 'enemy' ? '#ff8573' : u.selected ? '#98ffbb' : '#f8ebc4';
+        ctx.fillStyle = u.team !== 'player' ? (HOUSES[u.house]?.colorLight ?? '#ff8573') : u.selected ? '#98ffbb' : '#f8ebc4';
         ctx.strokeText(symbol, pos.x - 6, pos.y + 5);
         ctx.fillText(symbol, pos.x - 6, pos.y + 5);
       }
@@ -1292,14 +1293,14 @@ export class GameRenderer3D {
 
     for (const b of state.buildings) {
       const tile = state.tiles[b.tileY * state.mapWidth + b.tileX];
-      if (b.team === 'enemy' && (!tile || !tile.explored)) continue;
+      if (b.team !== 'player' && (!tile || !tile.explored)) continue;
       ctx.fillStyle = HOUSES[b.house].colorLight;
       ctx.fillRect(b.tileX * sx, b.tileY * sy, Math.max(2.5, b.width * sx), Math.max(2.5, b.height * sy));
     }
 
     for (const u of state.units) {
       const tile = state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)];
-      if (u.team === 'enemy' && (!tile || !tile.visible)) continue;
+      if (u.team !== 'player' && (!tile || !tile.visible)) continue;
       ctx.fillStyle = u.team === 'player' ? '#7dff97' : HOUSES[u.house].colorLight;
       ctx.fillRect(u.x * sx - 1.4, u.y * sy - 1.4, 3, 3);
     }

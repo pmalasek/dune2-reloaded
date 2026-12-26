@@ -527,3 +527,61 @@ test('AI builds spaced base with open corridors and never traps its own units', 
     );
   }
 });
+
+test('campaign missions 5-9 feature all 3 Great Houses (and Emperor in M9) with separate bases', () => {
+  for (const lvl of [5, 6, 7]) {
+    const state = createInitialGameState(getMissionForHouse('ordos', lvl));
+    assert.equal(state.enemyFactions.length, 2, `Mission ${lvl} should have 2 independent enemy houses`);
+    const houses = new Set([state.playerHouse, ...state.enemyFactions.map((f) => f.house)]);
+    assert.equal(houses.size, 3, `Mission ${lvl} should include all 3 Great Houses`);
+    const b1 = state.buildings.find((b) => b.team === 'enemy' && b.type === 'conyard');
+    const b2 = state.buildings.find((b) => b.team === 'enemy2' && b.type === 'conyard');
+    assert(b1 && b2, `Mission ${lvl} should have separate ConYards for both enemy factions`);
+    assert(Math.hypot(b1.tileX - b2.tileX, b1.tileY - b2.tileY) > 20, 'Enemy bases should sit in separate corners');
+  }
+
+  const m9 = createInitialGameState(getMissionForHouse('atreides', 9));
+  assert.equal(m9.enemyFactions.length, 3, 'Mission 9 should pit player against 3 independent enemy factions');
+  assert(m9.buildings.some((b) => b.team === 'enemy3' && b.type === 'conyard'));
+});
+
+test('randomized seeds vary terrain & base corners and Skirmish FFA makes AI houses fight each other', () => {
+  const m = getMissionForHouse('atreides', 4);
+  const a = createInitialGameState(m, 'normal', { randomSeed: 10101, archetype: 'open_desert' });
+  const b = createInitialGameState(m, 'normal', { randomSeed: 90909, archetype: 'central_spice' });
+  let diffTiles = 0;
+  for (let i = 0; i < a.tiles.length; i++) {
+    if (a.tiles[i].terrain !== b.tiles[i].terrain) diffTiles++;
+  }
+  assert(diffTiles > 150, `Expected distinct terrain across random seeds, got only ${diffTiles} differing tiles`);
+
+  // Skirmish FFA: enemy and enemy2 are mutually hostile and actively fight each other!
+  const skMission = sim.createSkirmishMission({
+    house: 'ordos',
+    opponentCount: 2,
+    diplomacy: 'ffa',
+    archetype: 'mountain_pass',
+    difficulty: 'normal',
+    techLevel: 9,
+    hasSandworm: false,
+  });
+  const ffa = createInitialGameState(skMission, 'normal', {
+    randomSeed: 77777,
+    archetype: 'mountain_pass',
+    diplomacy: 'ffa',
+    isSkirmish: true,
+  });
+  assert.equal(ffa.diplomacy, 'ffa');
+  assert.equal(sim.areHostile(ffa, 'enemy', 'enemy2'), true);
+  assert.equal(sim.areHostile(a, 'enemy', 'enemy2'), false);
+
+  // Place one tank from enemy and one from enemy2 facing each other -> they must engage!
+  const t1 = sim.spawnUnit(ffa, 'combat_tank', 30, 30, 'enemy', 'atreides');
+  const t2 = sim.spawnUnit(ffa, 'combat_tank', 33, 30, 'enemy2', 'harkonnen');
+  t1.order = 'guard';
+  t2.order = 'guard';
+  const hp1 = t1.hp;
+  const hp2 = t2.hp;
+  advance(ffa, 4);
+  assert(t1.hp < hp1 && t2.hp < hp2, 'In FFA Skirmish, rival AI factions must shoot and damage each other');
+});

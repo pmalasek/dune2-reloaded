@@ -1,4 +1,4 @@
-import { ArrakisRegion, HouseId, MissionConfig, PlayableHouseId } from '../types';
+import { ArrakisRegion, HouseId, MissionConfig, PlayableHouseId, SkirmishConfig } from '../types';
 
 // 9 strategic regions of Arrakis displayed on the interactive campaign map (SVG 1000 x 580)
 export const ARRAKIS_REGIONS: ArrakisRegion[] = [
@@ -334,17 +334,18 @@ export function getMissionForHouse(house: PlayableHouseId, level: number): Missi
     5: {
       level: 5,
       title: 'Ocelová bouře',
-      subtitle: 'Operace: Obléhání planiny',
-      objectiveText: 'Prolomte opevněnou základnu nepřítele pomocí Obléhacích tanků a Raketových věží.',
+      subtitle: 'Operace: Střet všech tří rodů',
+      objectiveText: 'Na Velké planině operují oba soupeřící rody! Zničte obě nepřátelské základny.',
       objectiveType: 'destroy_all',
       mapWidth: 58,
       mapHeight: 58,
       techLevel: 5,
-      startingCredits: 2100,
+      startingCredits: 2200,
       enemyHouse: rivalB,
-      enemyCredits: 2200,
-      aiAggression: 0.58,
-      aiAttackInterval: 42,
+      secondEnemyHouse: rivalA,
+      enemyCredits: 1900,
+      aiAggression: 0.55,
+      aiAttackInterval: 45,
       hasSandworm: true,
       wormCount: 1,
       playerStartBuildings: [
@@ -380,17 +381,18 @@ export function getMissionForHouse(house: PlayableHouseId, level: number): Missi
     6: {
       level: 6,
       title: 'Tajná zbraň rodu',
-      subtitle: 'Operace: Kráter Sietch Tabr',
-      objectiveText: 'Využijte unikátní speciální tank svého rodu a zlikvidujte nepřátelskou základnu.',
+      subtitle: 'Operace: Kráter Sietch Tabr (3 rody)',
+      objectiveText: 'Využijte unikátní speciální tank svého rodu a porazte základny obou soupeřících rodů.',
       objectiveType: 'destroy_all',
-      mapWidth: 60,
-      mapHeight: 60,
+      mapWidth: 62,
+      mapHeight: 62,
       techLevel: 6,
-      startingCredits: 2400,
+      startingCredits: 2600,
       enemyHouse: rivalA,
-      enemyCredits: 2600,
-      aiAggression: 0.65,
-      aiAttackInterval: 38,
+      secondEnemyHouse: rivalB,
+      enemyCredits: 2200,
+      aiAggression: 0.62,
+      aiAttackInterval: 42,
       hasSandworm: true,
       wormCount: 2,
       playerStartBuildings: [
@@ -431,17 +433,18 @@ export function getMissionForHouse(house: PlayableHouseId, level: number): Missi
     7: {
       level: 7,
       title: 'Stín Paláce',
-      subtitle: 'Operace: Červený hřeben',
-      objectiveText: 'Postavte Palác rodu, aktivujte superzbraň a zničte nepřátelskou pevnost.',
+      subtitle: 'Operace: Červený hřeben (3 rody)',
+      objectiveText: 'Postavte Palác rodu, aktivujte superzbraň a zničte základny obou nepřátelských rodů.',
       objectiveType: 'destroy_all',
-      mapWidth: 62,
-      mapHeight: 62,
+      mapWidth: 64,
+      mapHeight: 64,
       techLevel: 7,
-      startingCredits: 2800,
+      startingCredits: 3000,
       enemyHouse: rivalB,
-      enemyCredits: 3000,
-      aiAggression: 0.72,
-      aiAttackInterval: 36,
+      secondEnemyHouse: rivalA,
+      enemyCredits: 2500,
+      aiAggression: 0.68,
+      aiAttackInterval: 40,
       hasSandworm: true,
       wormCount: 2,
       playerStartBuildings: [
@@ -530,18 +533,19 @@ export function getMissionForHouse(house: PlayableHouseId, level: number): Missi
     9: {
       level: 9,
       title: 'Bitva o Arrakis',
-      subtitle: 'FINÁLE: Císařská citadela',
-      objectiveText: 'Zničte Císařskou citadelu a všechny nepřátelské síly. Kdo ovládá koření, ovládá vesmír!',
+      subtitle: 'FINÁLE: Císařská citadela (všechny rody)',
+      objectiveText: 'Zničte Císařskou citadelu i základny obou soupeřících rodů. Kdo ovládá koření, ovládá vesmír!',
       objectiveType: 'destroy_all',
       mapWidth: 64,
       mapHeight: 64,
       techLevel: 9,
-      startingCredits: 3800,
+      startingCredits: 4200,
       enemyHouse: 'emperor',
-      secondEnemyHouse: rivalB,
-      enemyCredits: 4200,
-      aiAggression: 0.92,
-      aiAttackInterval: 30,
+      secondEnemyHouse: rivalA,
+      thirdEnemyHouse: rivalB,
+      enemyCredits: 3200,
+      aiAggression: 0.85,
+      aiAttackInterval: 36,
       hasSandworm: true,
       wormCount: 2,
       playerStartBuildings: [
@@ -591,5 +595,68 @@ export function getMissionForHouse(house: PlayableHouseId, level: number): Missi
     regionName: region.name,
     briefing: houseFlavorIntro(house, level),
     seed: level * 1337 + houseSeedOffset,
+  };
+}
+
+export function createSkirmishMission(config: SkirmishConfig): MissionConfig {
+  const [rivalA, rivalB] = getRivals(config.house);
+  const opponents: HouseId[] = ([rivalA, rivalB, 'emperor'] as HouseId[]).slice(0, config.opponentCount);
+  const mapSize = config.opponentCount === 1 ? 56 : config.opponentCount === 2 ? 62 : 64;
+  const lightScout = config.house === 'ordos' ? 'raider' : 'trike';
+  const isFfa = config.diplomacy === 'ffa';
+
+  return {
+    id: `skirmish_${config.house}_${config.opponentCount}_${config.diplomacy}`,
+    level: config.techLevel,
+    house: config.house,
+    regionId: 'skirmish',
+    regionName: isFfa ? 'Souboj · Každý proti každému' : 'Souboj · Koalice',
+    title: isFfa
+      ? `Souboj ${config.opponentCount + 1} rodů`
+      : `Souboj proti koalici (${config.opponentCount} AI)`,
+    subtitle: isFfa ? 'Volná bitva všech proti všem na Arrakisu' : 'Volná bitva proti spojeným rodům',
+    briefing: isFfa
+      ? 'Každý rod bojuje sám za sebe! Obsaďte ložiska koření, přežijte střety rivalů a zůstaňte posledním rodem na Arrakisu.'
+      : 'Nepřátelské rody spojily síly. Vybudujte základnu a zničte všechny jejich pevnosti.',
+    objectiveText: isFfa
+      ? 'Zničte všechny ostatní rody na mapě a staňte se jediným vládcem sektoru.'
+      : 'Zničte základny a jednotky všech nepřátelských rodů.',
+    objectiveType: 'destroy_all',
+    mapWidth: mapSize,
+    mapHeight: mapSize,
+    seed: Math.floor(Math.random() * 0x7fffffff) || 4242,
+    techLevel: config.techLevel,
+    startingCredits: 2400,
+    enemyHouse: opponents[0],
+    secondEnemyHouse: opponents[1],
+    thirdEnemyHouse: opponents[2],
+    mapArchetype: config.archetype,
+    enemyCredits: 2400,
+    aiAggression: 0.65,
+    aiAttackInterval: 40,
+    hasSandworm: config.hasSandworm,
+    wormCount: config.hasSandworm ? (config.opponentCount >= 2 ? 2 : 1) : 0,
+    playerStartBuildings: [
+      { type: 'conyard', dx: 0, dy: 0 },
+      { type: 'windtrap', dx: 3, dy: 0 },
+      { type: 'refinery', dx: 0, dy: 3 },
+    ],
+    playerStartUnits: [
+      { type: 'harvester', dx: 1, dy: 5 },
+      { type: 'combat_tank', dx: 4, dy: 3 },
+      { type: 'quad', dx: 5, dy: 2 },
+      { type: lightScout, dx: 4, dy: 5 },
+    ],
+    enemyStartBuildings: [
+      { type: 'conyard', dx: 0, dy: 0 },
+      { type: 'windtrap', dx: -3, dy: 0 },
+      { type: 'refinery', dx: 0, dy: 3 },
+    ],
+    enemyStartUnits: [
+      { type: 'harvester', dx: 1, dy: 5 },
+      { type: 'combat_tank', dx: -4, dy: 3 },
+      { type: 'quad', dx: -5, dy: 2 },
+    ],
+    unlocksText: config.techLevel >= 9 ? 'Plný arzenál rodu odemčen' : 'Standardní technika až po Obléhací tanky',
   };
 }

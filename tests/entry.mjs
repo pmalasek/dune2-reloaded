@@ -1,5 +1,5 @@
 export { createInitialGameState } from '../src/engine/mapgen';
-export { getMissionForHouse } from '../src/data/missions';
+export { createSkirmishMission, getMissionForHouse } from '../src/data/missions';
 export { BUILDINGS, UNITS, WEAPONS } from '../src/data/definitions';
 export { findPath } from '../src/engine/pathfinding';
 export { cancelTarget, edgeDirection, unitActions } from '../src/ui/controls';
@@ -11,5 +11,5 @@ export {
   listSaveSlots,
   hasAnySave,
 } from '../src/engine/saveload';
-export { canBuildBuilding, canPlaceBuilding, checkPlacement, commandTarget, issueMoveOrAttackCommand,
+export { areHostile, canBuildBuilding, canPlaceBuilding, checkPlacement, commandTarget, issueMoveOrAttackCommand,
   cancelSite, canBuildUnit, queueUnit, cancelUnitQueue, queueBuilding, placeBuilding, spawnUnit, stepSimulation } from '../src/engine/simulation';

@@ -10,6 +10,7 @@ import {
   Projectile,
   Sandworm,
   Team,
+  TeamEconomy,
   Unit,
   UnitType,
   WeaponType,
@@ -70,9 +71,20 @@ export function pushAlert(
   if (state.alerts.length > 5) state.alerts.pop();
 }
 
+export function areHostile(state: GameState, a: Team, b: Team): boolean {
+  if (a === b) return false;
+  if (state.diplomacy === 'ffa') return true;
+  return a === 'player' || b === 'player';
+}
+
+export function getEconomyForTeam(state: GameState, team: Team): TeamEconomy {
+  if (team === 'player') return state.playerEcon;
+  const fac = state.enemyFactions?.find((f) => f.team === team);
+  return fac ? fac.econ : state.enemyEcon;
+}
+
 export function recalculateEconomy(state: GameState): void {
-  const calc = (team: Team) => {
-    const econ = team === 'player' ? state.playerEcon : state.enemyEcon;
+  const calc = (team: Team, econ: TeamEconomy) => {
     let produced = 0;
     let consumed = 0;
     let capacity = 500;
@@ -95,8 +107,10 @@ export function recalculateEconomy(state: GameState): void {
     econ.spiceCapacity = Math.max(500, capacity);
     econ.hasRadar = hasOutpost && produced >= consumed;
   };
-  calc('player');
-  calc('enemy');
+  calc('player', state.playerEcon);
+  for (const fac of state.enemyFactions) {
+    calc(fac.team, fac.econ);
+  }
 }
 
 export function updateFogOfWar(state: GameState): void {
@@ -833,7 +847,7 @@ function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void 
 
     b.animPhase += dt;
     const def = BUILDINGS[b.type];
-    const econ = b.team === 'player' ? state.playerEcon : state.enemyEcon;
+    const econ = getEconomyForTeam(state, b.team);
     const lowPower = econ.powerProduced < econ.powerConsumed;
 
     // Repairing building
@@ -914,7 +928,7 @@ function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void 
         let bestTarget: { id: number; x: number; y: number } | null = null;
         let bestDist = wDef.range;
         for (const u of state.units) {
-          if (u.team === b.team || u.hp <= 0) continue;
+          if (!areHostile(state, b.team, u.team) || u.hp <= 0) continue;
           const d = Math.hypot(u.x - cx, u.y - cy);
           if (d <= bestDist) {
             bestDist = d;
@@ -966,7 +980,7 @@ function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void 
     const cx = b.tileX + b.width * 0.5;
     const cy = b.tileY + b.height * 0.5;
     spawnExplosion(state, cx, cy, 2.0, 0, b.team, cb);
-    if (b.team === 'enemy') {
+    if (b.team !== 'player') {
       state.stats.buildingsDestroyed++;
     } else {
       pushAlert(state, `Budova ${BUILDINGS[b.type].name} byla zničena!`, 'danger', cx, cy);
@@ -1266,7 +1280,7 @@ function updateHarvester(state: GameState, u: Unit, dt: number, cb?: SimCallback
     if (distToBuildingEdge(u.x, u.y, nearest) <= 1.25) {
       u.path = [];
       u.stuckTimer = 0;
-      const econ = u.team === 'player' ? state.playerEcon : state.enemyEcon;
+      const econ = getEconomyForTeam(state, u.team);
       const unload = Math.min(u.spiceLoad, 240 * dt);
       u.spiceLoad -= unload;
       const headroom = Math.max(0, econ.spiceCapacity - econ.credits);
@@ -1361,7 +1375,7 @@ function findNearestEnemyForUnit(
   // Saboteur prioritizes enemy buildings
   if (u.type !== 'saboteur') {
     for (const other of state.units) {
-      if (other.team === u.team || other.hp <= 0) continue;
+      if (!areHostile(state, u.team, other.team) || other.hp <= 0) continue;
       if (other.stealth && Math.hypot(other.x - u.x, other.y - u.y) > 2.6) continue;
       const d = Math.hypot(other.x - u.x, other.y - u.y);
       if (d <= searchRange && (!best || d < best.dist)) {
@@ -1380,7 +1394,7 @@ function findNearestEnemyForUnit(
   }
 
   for (const b of state.buildings) {
-    if (b.team === u.team || b.hp <= 0) continue;
+    if (!areHostile(state, u.team, b.team) || b.hp <= 0) continue;
     const bx = b.tileX + b.width * 0.5;
     const by = b.tileY + b.height * 0.5;
     const d = Math.max(0, Math.hypot(bx - u.x, by - u.y) - Math.max(b.width, b.height) * 0.42);
@@ -1415,7 +1429,7 @@ function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbac
 
   const wDef = WEAPONS[def.weapon];
   let target = findEntityById(state, u.targetEntityId);
-  if (target && target.team === u.team) {
+  if (target && target.team !== 'neutral' && !areHostile(state, u.team, target.team)) {
     u.targetEntityId = null;
     target = null;
   }
@@ -1849,14 +1863,14 @@ function updateProjectiles(state: GameState, dt: number, cb?: SimCallbacks): voi
         });
       }
       for (const u of state.units) {
-        if (u.team === p.team || u.hp <= 0 || p.hitIds.has(u.id)) continue;
+        if (!areHostile(state, p.team, u.team) || u.hp <= 0 || p.hitIds.has(u.id)) continue;
         if (Math.hypot(u.x - p.x, u.y - p.y) < 0.85) {
           p.hitIds.add(u.id);
           applyDamageToUnit(state, u, wDef.damage * wDef.damageVs[UNITS[u.type].armor], p.team);
         }
       }
       for (const b of state.buildings) {
-        if (b.team === p.team || b.hp <= 0 || p.hitIds.has(b.id)) continue;
+        if (!areHostile(state, p.team, b.team) || b.hp <= 0 || p.hitIds.has(b.id)) continue;
         const bx = b.tileX + b.width * 0.5;
         const by = b.tileY + b.height * 0.5;
         if (Math.hypot(bx - p.x, by - p.y) < Math.max(b.width, b.height) * 0.65) {
@@ -1899,7 +1913,7 @@ function detonateProjectile(state: GameState, p: Projectile, cb?: SimCallbacks):
       }
     }
     for (const u of state.units) {
-      if (u.team === p.team || u.hp <= 0 || UNITS[u.type].isInfantry) continue;
+      if (!areHostile(state, p.team, u.team) || u.hp <= 0 || UNITS[u.type].isInfantry) continue;
       if (Math.hypot(u.x - p.x, u.y - p.y) <= radius + 0.4) {
         applyDamageToUnit(state, u, wDef.damage * wDef.damageVs[UNITS[u.type].armor], p.team);
         if (u.hp <= 0) continue;
@@ -1930,10 +1944,11 @@ function detonateProjectile(state: GameState, p: Projectile, cb?: SimCallbacks):
     if (u.hp <= 0) continue;
     const d = Math.hypot(u.x - p.x, u.y - p.y);
     if (d <= radius + UNITS[u.type].radius) {
-      // Friendly fire reduced on splash, direct hit only damages enemies
-      if (u.team === p.team && wDef.splashRadius <= 0.6) continue;
+      const friendly = !areHostile(state, p.team, u.team);
+      // Friendly fire reduced on splash, direct hit only damages hostiles
+      if (friendly && wDef.splashRadius <= 0.6) continue;
       const falloff = d <= 0.5 ? 1 : Math.max(0.35, 1 - d / (radius + 0.6));
-      const mult = wDef.damageVs[UNITS[u.type].armor] * (u.team === p.team ? 0.2 : 1);
+      const mult = wDef.damageVs[UNITS[u.type].armor] * (friendly ? 0.2 : 1);
       applyDamageToUnit(state, u, wDef.damage * mult * falloff, p.team);
     }
   }
@@ -1944,7 +1959,7 @@ function detonateProjectile(state: GameState, p: Projectile, cb?: SimCallbacks):
     const by = b.tileY + b.height * 0.5;
     const d = Math.max(0, Math.hypot(bx - p.x, by - p.y) - Math.max(b.width, b.height) * 0.45);
     if (d <= radius) {
-      if (b.team === p.team) continue;
+      if (!areHostile(state, p.team, b.team)) continue;
       const falloff = d <= 0.5 ? 1 : Math.max(0.4, 1 - d / (radius + 0.6));
       applyDamageToBuilding(state, b, wDef.damage * wDef.damageVs.structure * falloff, p.team);
     }
@@ -1959,15 +1974,15 @@ function detonateProjectile(state: GameState, p: Projectile, cb?: SimCallbacks):
 
 function applyDamageToUnit(state: GameState, u: Unit, amount: number, attackerTeam: Team): void {
   if (state.cheats.godMode && u.team === 'player') return;
-  const mult = attackerTeam === 'enemy' ? DIFFICULTIES[state.difficulty].enemyDamageMult : 1;
+  const mult = attackerTeam !== 'player' && u.team === 'player' ? DIFFICULTIES[state.difficulty].enemyDamageMult : 1;
   u.hp -= amount * mult;
-  if (u.team === 'player' && attackerTeam === 'enemy') {
+  if (u.team === 'player' && attackerTeam !== 'player') {
     if (u.type === 'harvester') {
       pushAlert(state, 'Pozor! Náš těžař je pod palbou!', 'danger', u.x, u.y);
     }
   }
   // Auto-retaliate if idle
-  if (u.order === 'idle' && UNITS[u.type].weapon && attackerTeam !== u.team) {
+  if (u.order === 'idle' && UNITS[u.type].weapon && areHostile(state, u.team, attackerTeam)) {
     const enemy = findNearestEnemyForUnit(state, u, 8);
     if (enemy) {
       u.targetEntityId = enemy.id;
@@ -1977,9 +1992,9 @@ function applyDamageToUnit(state: GameState, u: Unit, amount: number, attackerTe
 
 function applyDamageToBuilding(state: GameState, b: Building, amount: number, attackerTeam: Team): void {
   if (state.cheats.godMode && b.team === 'player') return;
-  const mult = attackerTeam === 'enemy' ? DIFFICULTIES[state.difficulty].enemyDamageMult : 1;
+  const mult = attackerTeam !== 'player' && b.team === 'player' ? DIFFICULTIES[state.difficulty].enemyDamageMult : 1;
   b.hp -= amount * mult;
-  if (b.team === 'player' && attackerTeam === 'enemy') {
+  if (b.team === 'player' && attackerTeam !== 'player') {
     pushAlert(state, 'Naše základna je pod útokem!', 'danger', b.tileX + 1, b.tileY + 1);
   }
 }
@@ -2082,7 +2097,7 @@ export function spawnExplosion(
       const bx = b.tileX + b.width * 0.5;
       const by = b.tileY + b.height * 0.5;
       const d = Math.max(0, Math.hypot(bx - x, by - y) - Math.max(b.width, b.height) * 0.4);
-      if (d <= radius + 0.4 && b.team !== team) {
+      if (d <= radius + 0.4 && areHostile(state, team, b.team)) {
         b.hp -= directDamage * Math.max(0.35, 1 - d / (radius + 0.8));
       }
     }
@@ -2396,8 +2411,8 @@ function checkWinLoss(state: GameState, cb?: SimCallbacks): void {
     }
   }
 
-  const enemyBuildings = state.buildings.filter((b) => b.team === 'enemy');
-  const enemyUnits = state.units.filter((u) => u.team === 'enemy' && u.originalTeam === 'enemy');
+  const enemyBuildings = state.buildings.filter((b) => b.team !== 'player');
+  const enemyUnits = state.units.filter((u) => u.team !== 'player' && u.originalTeam !== 'player');
   if (enemyBuildings.length === 0 && enemyUnits.length === 0) {
     state.status = 'victory';
     cb?.onSound?.('ready');
@@ -2408,14 +2423,14 @@ function checkWinLoss(state: GameState, cb?: SimCallbacks): void {
 export function commandTarget(state: GameState, x: number, y: number) {
   const tile = state.tiles[Math.floor(y) * state.mapWidth + Math.floor(x)];
   const building = tile?.buildingId != null ? state.buildings.find(b => b.id === tile.buildingId) : undefined;
-  const enemy = state.units.find(u => u.team === 'enemy' && u.hp > 0 &&
+  const enemy = state.units.find(u => u.team !== 'player' && u.hp > 0 &&
     Math.hypot(u.x - x, u.y - y) < 0.75 &&
     state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)]?.visible);
   const worm = state.worms.find(w => isWormTargetable(w) &&
     Math.hypot(w.x - x, w.y - y) < 1.25 &&
     state.tiles[Math.floor(w.y) * state.mapWidth + Math.floor(w.x)]?.visible);
   return {
-    enemyId: enemy?.id ?? worm?.id ?? (building?.team === 'enemy' &&
+    enemyId: enemy?.id ?? worm?.id ?? (building && building.team !== 'player' &&
       state.tiles[building.tileY * state.mapWidth + building.tileX]?.explored ? building.id : null),
     friendly: building?.team === 'player' ? building : undefined,
     spice: tile?.explored && tile.spice > 0,

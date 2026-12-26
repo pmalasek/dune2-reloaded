@@ -1,7 +1,20 @@
 export type HouseId = 'atreides' | 'harkonnen' | 'ordos' | 'emperor';
 export type PlayableHouseId = 'atreides' | 'harkonnen' | 'ordos';
-export type Team = 'player' | 'enemy';
+export type EnemyTeam = 'enemy' | 'enemy2' | 'enemy3';
+export type Team = 'player' | EnemyTeam;
 export type DifficultyId = 'easy' | 'normal' | 'hard';
+export type DiplomacyMode = 'coalition' | 'ffa';
+export type MapArchetype = 'random' | 'open_desert' | 'mountain_pass' | 'central_spice' | 'rock_islands';
+
+export interface SkirmishConfig {
+  house: PlayableHouseId;
+  opponentCount: 1 | 2 | 3;
+  diplomacy: DiplomacyMode;
+  archetype: MapArchetype;
+  difficulty: DifficultyId;
+  techLevel: 5 | 9;
+  hasSandworm: boolean;
+}
 
 export type TerrainType =
   | 'sand'
@@ -357,6 +370,8 @@ export interface MissionConfig {
   startingCredits: number;
   enemyHouse: HouseId;
   secondEnemyHouse?: HouseId;
+  thirdEnemyHouse?: HouseId;
+  mapArchetype?: MapArchetype;
   enemyCredits: number;
   aiAggression: number; // 0..1
   aiAttackInterval: number; // seconds
@@ -394,9 +409,28 @@ export interface CheatFlags {
   used: boolean;
 }
 
+export interface EnemyAiState {
+  attackTimer: number;
+  buildTimer: number;
+  waveCount: number;
+  baseCenterX: number;
+  baseCenterY: number;
+  defendTargetId: number | null;
+}
+
+export interface EnemyFaction {
+  team: EnemyTeam;
+  house: HouseId;
+  econ: TeamEconomy;
+  aiState: EnemyAiState;
+}
+
 export interface GameState {
   mission: MissionConfig;
   difficulty: DifficultyId;
+  diplomacy: DiplomacyMode;
+  isSkirmish: boolean;
+  mapArchetype: MapArchetype;
   cheats: CheatFlags;
   playerHouse: PlayableHouseId;
   mapWidth: number;
@@ -412,6 +446,7 @@ export interface GameState {
   alerts: AlertMessage[];
   playerEcon: TeamEconomy;
   enemyEcon: TeamEconomy;
+  enemyFactions: EnemyFaction[];
   nextEntityId: number;
   time: number;
   paused: boolean;
@@ -423,14 +458,7 @@ export interface GameState {
     unitsDestroyed: number;
     buildingsDestroyed: number;
   };
-  aiState: {
-    attackTimer: number;
-    buildTimer: number;
-    waveCount: number;
-    baseCenterX: number;
-    baseCenterY: number;
-    defendTargetId: number | null;
-  };
+  aiState: EnemyAiState;
   playerBaseX: number;
   playerBaseY: number;
   selectedSiteId: number | null;

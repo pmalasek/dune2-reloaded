@@ -288,7 +288,7 @@ export class GameRenderer {
           Math.min(state.mapHeight - 1, b.tileY + Math.floor(b.height / 2)) * state.mapWidth +
             Math.min(state.mapWidth - 1, b.tileX + Math.floor(b.width / 2))
         ];
-      if (b.team === 'enemy' && !centerTile.explored) continue;
+      if (b.team !== 'player' && !centerTile.explored) continue;
 
       const px = b.tileX * TILE_SIZE;
       const py = b.tileY * TILE_SIZE;
@@ -395,7 +395,7 @@ export class GameRenderer {
     for (const u of state.units) {
       if (u.x < minX - 1 || u.x > maxX + 1 || u.y < minY - 1 || u.y > maxY + 1) continue;
       const tile = state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)];
-      if (u.team === 'enemy' && (!tile || !tile.visible)) continue;
+      if (u.team !== 'player' && (!tile || !tile.visible)) continue;
 
       const px = u.x * TILE_SIZE;
       const py = u.y * TILE_SIZE;
@@ -831,14 +831,14 @@ export class GameRenderer {
 
     for (const b of state.buildings) {
       const tile = state.tiles[b.tileY * state.mapWidth + b.tileX];
-      if (b.team === 'enemy' && (!tile || !tile.explored)) continue;
+      if (b.team !== 'player' && (!tile || !tile.explored)) continue;
       ctx.fillStyle = HOUSES[b.house].colorLight;
       ctx.fillRect(b.tileX * sx, b.tileY * sy, Math.max(2.5, b.width * sx), Math.max(2.5, b.height * sy));
     }
 
     for (const u of state.units) {
       const tile = state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)];
-      if (u.team === 'enemy' && (!tile || !tile.visible)) continue;
+      if (u.team !== 'player' && (!tile || !tile.visible)) continue;
       ctx.fillStyle = u.team === 'player' ? '#7dff97' : HOUSES[u.house].colorLight;
       ctx.fillRect(u.x * sx - 1.4, u.y * sy - 1.4, 3, 3);
     }

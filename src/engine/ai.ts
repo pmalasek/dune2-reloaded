@@ -1,7 +1,7 @@
 import { BUILDINGS, DIFFICULTIES, UNITS } from '../data/definitions';
-import { Building, BuildingType, ConstructionSite, GameState, HouseId, UnitType } from '../types';
+import { Building, BuildingType, ConstructionSite, EnemyFaction, GameState, HouseId, UnitType } from '../types';
 import { isTileWalkable } from './pathfinding';
-import { canPlaceBuilding, placeBuilding, spawnUnit } from './simulation';
+import { areHostile, canPlaceBuilding, placeBuilding, spawnUnit } from './simulation';
 
 const PRODUCER_TYPES = new Set<BuildingType>([
   'barracks',
@@ -11,52 +11,60 @@ const PRODUCER_TYPES = new Set<BuildingType>([
 ]);
 
 export function updateEnemyAI(state: GameState, dt: number): void {
-  const econ = state.enemyEcon;
+  for (const faction of state.enemyFactions) {
+    updateEnemyFaction(state, faction, dt);
+  }
+}
+
+function updateEnemyFaction(state: GameState, faction: EnemyFaction, dt: number): void {
+  const team = faction.team;
+  const econ = faction.econ;
+  const ai = faction.aiState;
   const mission = state.mission;
   const diff = DIFFICULTIES[state.difficulty];
 
-  const enemyBuildings = state.buildings.filter((b) => b.team === 'enemy');
-  const enemyUnits = state.units.filter((u) => u.team === 'enemy');
-  if (enemyBuildings.length === 0 && enemyUnits.length === 0) return;
+  const myBuildings = state.buildings.filter((b) => b.team === team);
+  const myUnits = state.units.filter((u) => u.team === team);
+  if (myBuildings.length === 0 && myUnits.length === 0) return;
 
-  // Advance AI's real-time construction queue (1 building at a time, slowed by low power & difficulty!)
-  updateEnemyConstruction(state, dt);
+  // Advance this faction's real-time construction queue (1 building at a time)
+  updateFactionConstruction(state, faction, dt);
 
-  // Passive trickle scaled by difficulty (0 on Easy so disrupting enemy economy truly matters!)
-  if (diff.aiTrickleMult > 0 && enemyBuildings.some((b) => b.type === 'refinery')) {
+  // Passive trickle scaled by difficulty (0 on Easy so disrupting economy truly matters!)
+  if (diff.aiTrickleMult > 0 && myBuildings.some((b) => b.type === 'refinery')) {
     econ.credits = Math.min(
       econ.spiceCapacity + 2000,
-      econ.credits + dt * (5 + mission.level * 2.5) * diff.aiTrickleMult
+      econ.credits + dt * (5 + mission.level * 2.2) * diff.aiTrickleMult
     );
   }
 
-  state.aiState.buildTimer -= dt;
-  if (state.aiState.buildTimer <= 0) {
-    state.aiState.buildTimer = Math.max(5.5, (11.5 - mission.aiAggression * 5.5) * diff.aiBuildDelayMult);
-    runAiProduction(state);
+  ai.buildTimer -= dt;
+  if (ai.buildTimer <= 0) {
+    ai.buildTimer = Math.max(5.5, (11.5 - mission.aiAggression * 5.5) * diff.aiBuildDelayMult);
+    runFactionProduction(state, faction);
   }
 
-  // Keep enemy harvesters working
-  for (const u of enemyUnits) {
+  // Keep this faction's harvesters working
+  for (const u of myUnits) {
     if (u.type === 'harvester' && u.order === 'idle') {
       u.order = 'harvest';
     }
   }
 
-  // Defend base if player units threaten any enemy building or base center
-  const baseX = state.aiState.baseCenterX;
-  const baseY = state.aiState.baseCenterY;
+  // Defend base if ANY hostile unit threatens this faction's buildings or base center
+  const baseX = ai.baseCenterX;
+  const baseY = ai.baseCenterY;
   const intruder = state.units.find(
     (u) =>
-      u.team === 'player' &&
+      areHostile(state, team, u.team) &&
       u.hp > 0 &&
       (Math.hypot(u.x - baseX, u.y - baseY) < 13 ||
-        enemyBuildings.some(
+        myBuildings.some(
           (b) => Math.hypot(u.x - (b.tileX + b.width * 0.5), u.y - (b.tileY + b.height * 0.5)) < 9.5
         ))
   );
   if (intruder) {
-    for (const u of enemyUnits) {
+    for (const u of myUnits) {
       if (u.type === 'harvester' || u.type === 'mcv') continue;
       if (u.order === 'idle' || u.order === 'guard') {
         u.order = 'attack_move';
@@ -66,37 +74,86 @@ export function updateEnemyAI(state: GameState, dt: number): void {
     }
   }
 
-  // Launch periodic attack waves against player
-  state.aiState.attackTimer -= dt;
-  if (state.aiState.attackTimer <= 0) {
-    state.aiState.waveCount++;
-    state.aiState.attackTimer = Math.max(
+  // Launch periodic attack waves against hostile factions (in FFA, attacks other AI bases too!)
+  ai.attackTimer -= dt;
+  if (ai.attackTimer <= 0) {
+    ai.waveCount++;
+    ai.attackTimer = Math.max(
       24,
-      (mission.aiAttackInterval - state.aiState.waveCount * 1.0) * diff.aiAttackIntervalMult
+      (mission.aiAttackInterval - ai.waveCount * 1.0) * diff.aiAttackIntervalMult
     );
 
-    const combatUnits = enemyUnits.filter(
+    const combatUnits = myUnits.filter(
       (u) => u.type !== 'harvester' && u.type !== 'mcv' && (u.order === 'idle' || u.order === 'guard')
     );
     const minWave = Math.max(2, Math.min(7, 1 + Math.floor(mission.level * 0.7)));
     if (combatUnits.length >= minWave) {
-      const playerTargets = state.buildings.filter((b) => b.team === 'player');
-      let tx = state.playerBaseX + 2;
-      let ty = state.playerBaseY + 2;
-      if (playerTargets.length > 0) {
-        const pick = playerTargets[Math.floor(Math.random() * playerTargets.length)];
-        tx = pick.tileX + pick.width / 2;
-        ty = pick.tileY + pick.height / 2;
-      }
-      const sendCount = Math.max(1, Math.ceil(combatUnits.length * diff.aiWaveFraction));
-      for (let i = 0; i < sendCount; i++) {
-        const u = combatUnits[i];
-        u.order = 'attack_move';
-        u.targetX = tx + (Math.random() - 0.5) * 3;
-        u.targetY = ty + (Math.random() - 0.5) * 3;
+      const target = pickHostileAttackTarget(state, faction);
+      if (target) {
+        const sendCount = Math.max(1, Math.ceil(combatUnits.length * diff.aiWaveFraction));
+        for (let i = 0; i < sendCount; i++) {
+          const u = combatUnits[i];
+          u.order = 'attack_move';
+          u.targetX = target.x + (Math.random() - 0.5) * 3;
+          u.targetY = target.y + (Math.random() - 0.5) * 3;
+        }
       }
     }
   }
+}
+
+function pickHostileAttackTarget(
+  state: GameState,
+  faction: EnemyFaction
+): { x: number; y: number } | null {
+  const team = faction.team;
+  const hostileBuildings = state.buildings.filter((b) => areHostile(state, team, b.team) && b.hp > 0);
+  if (hostileBuildings.length > 0) {
+    // In FFA, prefer a random hostile target weighted slightly toward closer factions so rivals clash dynamically
+    if (state.diplomacy === 'ffa') {
+      const scored = hostileBuildings.map((b) => ({
+        b,
+        d: Math.hypot(b.tileX - faction.aiState.baseCenterX, b.tileY - faction.aiState.baseCenterY) *
+          (0.65 + Math.random() * 0.9),
+      }));
+      scored.sort((a, b) => a.d - b.d);
+      const pick = scored[0].b;
+      return { x: pick.tileX + pick.width * 0.5, y: pick.tileY + pick.height * 0.5 };
+    }
+    const pick = hostileBuildings[Math.floor(Math.random() * hostileBuildings.length)];
+    return { x: pick.tileX + pick.width * 0.5, y: pick.tileY + pick.height * 0.5 };
+  }
+  const hostileUnits = state.units.filter((u) => areHostile(state, team, u.team) && u.hp > 0);
+  if (hostileUnits.length > 0) {
+    const pick = hostileUnits[Math.floor(Math.random() * hostileUnits.length)];
+    return { x: pick.x, y: pick.y };
+  }
+  return null;
+}
+
+function getNearestHostileBase(
+  state: GameState,
+  faction: EnemyFaction
+): { x: number; y: number } {
+  const candidates: Array<{ x: number; y: number }> = [{ x: state.playerBaseX, y: state.playerBaseY }];
+  if (state.diplomacy === 'ffa') {
+    for (const other of state.enemyFactions) {
+      if (other.team === faction.team) continue;
+      if (state.buildings.some((b) => b.team === other.team)) {
+        candidates.push({ x: other.aiState.baseCenterX, y: other.aiState.baseCenterY });
+      }
+    }
+  }
+  let best = candidates[0];
+  let bestD = Infinity;
+  for (const c of candidates) {
+    const d = Math.hypot(c.x - faction.aiState.baseCenterX, c.y - faction.aiState.baseCenterY);
+    if (d < bestD) {
+      bestD = d;
+      best = c;
+    }
+  }
+  return best;
 }
 
 function clearEnemySiteTiles(state: GameState, site: ConstructionSite): void {
@@ -109,13 +166,12 @@ function clearEnemySiteTiles(state: GameState, site: ConstructionSite): void {
   }
 }
 
-function updateEnemyConstruction(state: GameState, dt: number): void {
-  const econ = state.enemyEcon;
+function updateFactionConstruction(state: GameState, faction: EnemyFaction, dt: number): void {
+  const econ = faction.econ;
   if (!econ.buildingQueue.length) return;
 
-  const conyard = state.buildings.find((b) => b.team === 'enemy' && b.type === 'conyard');
+  const conyard = state.buildings.find((b) => b.team === faction.team && b.type === 'conyard');
   if (!conyard) {
-    // Lost Construction Yard -> cancel unfinished AI sites and free reserved tiles
     for (const site of econ.buildingQueue) clearEnemySiteTiles(state, site);
     econ.buildingQueue = [];
     return;
@@ -131,20 +187,24 @@ function updateEnemyConstruction(state: GameState, dt: number): void {
   if (site.progress >= 1) {
     econ.buildingQueue.shift();
     clearEnemySiteTiles(state, site);
-    placeBuilding(state, site.type, site.tileX, site.tileY, 'enemy', conyard.house, true);
+    placeBuilding(state, site.type, site.tileX, site.tileY, faction.team, conyard.house, true);
   }
 }
 
-function runAiProduction(state: GameState): void {
-  const econ = state.enemyEcon;
+function runFactionProduction(state: GameState, faction: EnemyFaction): void {
+  const team = faction.team;
+  const econ = faction.econ;
   const mission = state.mission;
   const tech = mission.techLevel;
   const diff = DIFFICULTIES[state.difficulty];
-  const buildings = state.buildings.filter((b) => b.team === 'enemy');
-  const units = state.units.filter((u) => u.team === 'enemy');
+  const buildings = state.buildings.filter((b) => b.team === team);
+  const units = state.units.filter((u) => u.team === team);
   const conyard = buildings.find((b) => b.type === 'conyard');
   const hasType = (t: BuildingType) =>
     buildings.some((b) => b.type === t) || econ.buildingQueue.some((q) => q.type === t);
+
+  // Scale unit cap per faction slightly when multiple AI bases share the map so battles stay brisk & fun
+  const multiScale = state.enemyFactions.length >= 3 ? 0.72 : state.enemyFactions.length === 2 ? 0.82 : 1.0;
 
   // 1. Queue 1 building at a time with real build time, clear streets, and anti-enclosure checks
   if (conyard && econ.buildingQueue.length === 0 && econ.credits >= 200) {
@@ -154,7 +214,7 @@ function runAiProduction(state: GameState): void {
         ? Math.min(2, Math.max(0, mission.level - 2))
         : state.difficulty === 'normal'
           ? Math.min(3, Math.max(0, mission.level - 2))
-          : Math.min(5, Math.max(1, mission.level - 1));
+          : Math.min(4, Math.max(1, mission.level - 1));
 
     let wantBuilding: BuildingType | null = null;
     if (econ.powerConsumed > econ.powerProduced - 20) {
@@ -176,7 +236,7 @@ function runAiProduction(state: GameState): void {
     if (wantBuilding) {
       const def = BUILDINGS[wantBuilding];
       if (econ.credits >= def.cost) {
-        const spot = findAiBuildingSpot(state, wantBuilding, conyard.tileX, conyard.tileY);
+        const spot = findAiBuildingSpot(state, faction, wantBuilding, conyard.tileX, conyard.tileY);
         if (spot) {
           econ.credits -= def.cost;
           const site: ConstructionSite = {
@@ -206,20 +266,20 @@ function runAiProduction(state: GameState): void {
   const harvesters = units.filter((u) => u.type === 'harvester').length;
   const heavyFactory = buildings.find((b) => b.type === 'heavy_factory');
   const refinery = buildings.find((b) => b.type === 'refinery');
-  const desiredHarvesters = mission.level >= 6 ? 2 : 1;
+  const desiredHarvesters = mission.level >= 6 && state.enemyFactions.length <= 2 ? 2 : 1;
   const harvProducer = heavyFactory ?? refinery;
   if (harvProducer && refinery && harvesters < desiredHarvesters && econ.credits >= UNITS.harvester.cost) {
-    const pt = findOpenSpawnPoint(state, harvProducer);
+    const pt = findOpenSpawnPoint(state, faction, harvProducer);
     if (pt) {
       econ.credits -= UNITS.harvester.cost;
-      const h = spawnUnit(state, 'harvester', pt.x, pt.y, 'enemy', harvProducer.house);
+      const h = spawnUnit(state, 'harvester', pt.x, pt.y, team, harvProducer.house);
       h.order = 'harvest';
       return;
     }
   }
 
-  // 3. Train combat units up to mission cap scaled by difficulty
-  const unitCap = Math.max(3, Math.round((5 + mission.level * 2) * diff.aiUnitCapMult));
+  // 3. Train combat units up to cap scaled by difficulty & faction count
+  const unitCap = Math.max(3, Math.round((5 + mission.level * 2) * diff.aiUnitCapMult * multiScale));
   if (units.length >= unitCap) return;
 
   const candidates: Array<{
@@ -259,12 +319,11 @@ function runAiProduction(state: GameState): void {
   const pick = candidates[Math.floor(Math.random() * candidates.length)];
   const def = UNITS[pick.type];
   if (econ.credits >= def.cost) {
-    const pt = findOpenSpawnPoint(state, pick.producer);
+    const pt = findOpenSpawnPoint(state, faction, pick.producer);
     if (!pt) return;
     econ.credits -= def.cost;
-    const u = spawnUnit(state, pick.type, pt.x, pt.y, 'enemy', pick.house);
-    // Rally newly produced units out to an open staging area in front of the base so exits never clog
-    const rally = getEnemyRallyPoint(state);
+    const u = spawnUnit(state, pick.type, pt.x, pt.y, team, pick.house);
+    const rally = getFactionRallyPoint(state, faction);
     u.order = 'attack_move';
     u.targetX = rally.x + (Math.random() - 0.5) * 3.5;
     u.targetY = rally.y + (Math.random() - 0.5) * 3.5;
@@ -285,12 +344,10 @@ function isPassableWithCandidate(
   return isTileWalkable(state, x, y, false);
 }
 
-/**
- * 4-directional (no diagonal squeezing) bounded BFS verifying that a tile has
- * a full vehicle-width corridor out to open desert/perimeter outside the enemy base.
- */
 function canReachOpenGround(
   state: GameState,
+  baseX: number,
+  baseY: number,
   startX: number,
   startY: number,
   bx = -1,
@@ -302,8 +359,6 @@ function canReachOpenGround(
   const h = state.mapHeight;
   if (!isPassableWithCandidate(state, startX, startY, bx, by, bw, bh)) return false;
 
-  const baseX = state.aiState.baseCenterX;
-  const baseY = state.aiState.baseCenterY;
   const visited = new Uint8Array(w * h);
   const queue: number[] = [startY * w + startX];
   visited[startY * w + startX] = 1;
@@ -323,7 +378,6 @@ function canReachOpenGround(
     const cx = idx % w;
     const cy = (idx - cx) / w;
     const tile = state.tiles[idx];
-    // Reached open sand/spice away from the base core or far perimeter -> clearly not trapped!
     const distFromBase = Math.hypot(cx + 0.5 - baseX, cy + 0.5 - baseY);
     if (distFromBase >= 11.5) return true;
     if (
@@ -348,6 +402,8 @@ function canReachOpenGround(
 
 function buildingHasOpenExit(
   state: GameState,
+  baseX: number,
+  baseY: number,
   tileX: number,
   tileY: number,
   width: number,
@@ -363,18 +419,15 @@ function buildingHasOpenExit(
       const insideY = y >= tileY && y < tileY + height;
       if (insideX && insideY) continue;
       if (!insideX && !insideY) continue;
-      if (canReachOpenGround(state, x, y, bx, by, bw, bh)) return true;
+      if (canReachOpenGround(state, baseX, baseY, x, y, bx, by, bw, bh)) return true;
     }
   }
   return false;
 }
 
-/**
- * Ensures placing a building at (tx, ty) will NEVER enclose any existing enemy factory/refinery,
- * never seal off the new building itself, and never trap any enemy unit inside a courtyard!
- */
 function preservesBaseAccess(
   state: GameState,
+  faction: EnemyFaction,
   type: BuildingType,
   tx: number,
   ty: number
@@ -382,27 +435,26 @@ function preservesBaseAccess(
   const def = BUILDINGS[type];
   const bw = def.width;
   const bh = def.height;
+  const bx = faction.aiState.baseCenterX;
+  const by = faction.aiState.baseCenterY;
 
-  // If this building produces units or receives harvesters, it must have an open exit itself
   if (PRODUCER_TYPES.has(type)) {
-    if (!buildingHasOpenExit(state, tx, ty, bw, bh, tx, ty, bw, bh)) return false;
+    if (!buildingHasOpenExit(state, bx, by, tx, ty, bw, bh, tx, ty, bw, bh)) return false;
   }
 
-  // Every existing enemy producer/refinery must keep an open path out of the base
   for (const b of state.buildings) {
-    if (b.team !== 'enemy') continue;
+    if (b.team !== faction.team) continue;
     if (!PRODUCER_TYPES.has(b.type) && b.type !== 'conyard') continue;
-    if (!buildingHasOpenExit(state, b.tileX, b.tileY, b.width, b.height, tx, ty, bw, bh)) {
+    if (!buildingHasOpenExit(state, bx, by, b.tileX, b.tileY, b.width, b.height, tx, ty, bw, bh)) {
       return false;
     }
   }
 
-  // Every existing enemy unit must still be able to drive out of the base
   for (const u of state.units) {
-    if (u.team !== 'enemy' || u.hp <= 0) continue;
+    if (u.team !== faction.team || u.hp <= 0) continue;
     const ux = Math.max(0, Math.min(state.mapWidth - 1, Math.floor(u.x)));
     const uy = Math.max(0, Math.min(state.mapHeight - 1, Math.floor(u.y)));
-    if (!canReachOpenGround(state, ux, uy, tx, ty, bw, bh)) {
+    if (!canReachOpenGround(state, bx, by, ux, uy, tx, ty, bw, bh)) {
       return false;
     }
   }
@@ -410,12 +462,17 @@ function preservesBaseAccess(
   return true;
 }
 
-function findOpenSpawnPoint(state: GameState, producer: Building): { x: number; y: number } | null {
-  const toPlayerX = state.playerBaseX - (producer.tileX + producer.width * 0.5);
-  const toPlayerY = state.playerBaseY - (producer.tileY + producer.height * 0.5);
-  const len = Math.hypot(toPlayerX, toPlayerY) || 1;
-  const dirX = toPlayerX / len;
-  const dirY = toPlayerY / len;
+function findOpenSpawnPoint(
+  state: GameState,
+  faction: EnemyFaction,
+  producer: Building
+): { x: number; y: number } | null {
+  const foe = getNearestHostileBase(state, faction);
+  const toFoeX = foe.x - (producer.tileX + producer.width * 0.5);
+  const toFoeY = foe.y - (producer.tileY + producer.height * 0.5);
+  const len = Math.hypot(toFoeX, toFoeY) || 1;
+  const dirX = toFoeX / len;
+  const dirY = toFoeY / len;
 
   let best: { x: number; y: number } | null = null;
   let bestScore = Infinity;
@@ -426,17 +483,15 @@ function findOpenSpawnPoint(state: GameState, producer: Building): { x: number; 
       const insideY = y >= producer.tileY && y < producer.tileY + producer.height;
       if (insideX && insideY) continue;
       if (!insideX && !insideY) continue;
-      if (!canReachOpenGround(state, x, y)) continue;
+      if (!canReachOpenGround(state, faction.aiState.baseCenterX, faction.aiState.baseCenterY, x, y)) continue;
 
       const cx = x + 0.5;
       const cy = y + 0.5;
       let score = 0;
-      // Prefer bottom exit ramp and player-facing side
       if (y === producer.tileY + producer.height) score -= 1.2;
       const ox = cx - (producer.tileX + producer.width * 0.5);
       const oy = cy - (producer.tileY + producer.height * 0.5);
       score -= (ox * dirX + oy * dirY) * 0.6;
-      // Avoid crowding existing units
       for (const u of state.units) {
         if (u.hp > 0 && Math.hypot(u.x - cx, u.y - cy) < 1.15) score += 6;
       }
@@ -450,11 +505,12 @@ function findOpenSpawnPoint(state: GameState, producer: Building): { x: number; 
   return best;
 }
 
-function getEnemyRallyPoint(state: GameState): { x: number; y: number } {
-  const bx = state.aiState.baseCenterX;
-  const by = state.aiState.baseCenterY;
-  const dx = state.playerBaseX - bx;
-  const dy = state.playerBaseY - by;
+function getFactionRallyPoint(state: GameState, faction: EnemyFaction): { x: number; y: number } {
+  const bx = faction.aiState.baseCenterX;
+  const by = faction.aiState.baseCenterY;
+  const foe = getNearestHostileBase(state, faction);
+  const dx = foe.x - bx;
+  const dy = foe.y - by;
   const dist = Math.hypot(dx, dy) || 1;
   const ux = dx / dist;
   const uy = dy / dist;
@@ -474,24 +530,24 @@ function getEnemyRallyPoint(state: GameState): { x: number; y: number } {
 
 function findAiBuildingSpot(
   state: GameState,
+  faction: EnemyFaction,
   type: BuildingType,
   cx: number,
   cy: number
 ): { x: number; y: number } | null {
   const def = BUILDINGS[type];
   const isTurret = type === 'turret' || type === 'rocket_turret';
-  const enemyBuildings = state.buildings.filter((b) => b.team === 'enemy');
+  const myBuildings = state.buildings.filter((b) => b.team === faction.team);
 
-  // Direction from enemy base toward player base (for smart perimeter turret placement)
-  const pdx = state.playerBaseX - state.aiState.baseCenterX;
-  const pdy = state.playerBaseY - state.aiState.baseCenterY;
+  const foe = getNearestHostileBase(state, faction);
+  const pdx = foe.x - faction.aiState.baseCenterX;
+  const pdy = foe.y - faction.aiState.baseCenterY;
   const plen = Math.hypot(pdx, pdy) || 1;
   const pDirX = pdx / plen;
   const pDirY = pdy / plen;
 
-  // Nearest spice tile for Refinery preference
-  let spiceX = state.aiState.baseCenterX;
-  let spiceY = state.aiState.baseCenterY;
+  let spiceX = faction.aiState.baseCenterX;
+  let spiceY = faction.aiState.baseCenterY;
   if (type === 'refinery') {
     let bestSpiceD = Infinity;
     for (let i = 0; i < state.tiles.length; i += 2) {
@@ -517,9 +573,8 @@ function findAiBuildingSpot(
 
   for (let ty = minY; ty <= maxY; ty++) {
     for (let tx = minX; tx <= maxX; tx++) {
-      if (!canPlaceBuilding(state, type, tx, ty, 'enemy')) continue;
+      if (!canPlaceBuilding(state, type, tx, ty, faction.team)) continue;
 
-      // Count immediate adjacent building tiles (we strongly prefer 1-tile walkable streets!)
       let adjacentOccupied = 0;
       for (let ay = Math.max(0, ty - 1); ay <= Math.min(state.mapHeight - 1, ty + def.height); ay++) {
         for (let ax = Math.max(0, tx - 1); ax <= Math.min(state.mapWidth - 1, tx + def.width); ax++) {
@@ -529,9 +584,8 @@ function findAiBuildingSpot(
         }
       }
 
-      // Strongly penalize blocking the front exit row directly below any producer/refinery
       let blocksFrontDoor = false;
-      for (const b of enemyBuildings) {
+      for (const b of myBuildings) {
         if (!PRODUCER_TYPES.has(b.type)) continue;
         const doorY = b.tileY + b.height;
         if (ty <= doorY && ty + def.height > doorY && tx < b.tileX + b.width && tx + def.width > b.tileX) {
@@ -547,12 +601,11 @@ function findAiBuildingSpot(
       let score = adjacentOccupied * 7.5 + (blocksFrontDoor ? 28 : 0);
 
       if (isTurret) {
-        // Place turrets on the outer perimeter facing the player, spaced apart so vehicles pass between them!
-        const ox = midX - state.aiState.baseCenterX;
-        const oy = midY - state.aiState.baseCenterY;
+        const ox = midX - faction.aiState.baseCenterX;
+        const oy = midY - faction.aiState.baseCenterY;
         const facingDot = ox * pDirX + oy * pDirY;
         score += Math.abs(distFromConyard - 5.8) * 1.4 - facingDot * 1.6;
-        for (const b of enemyBuildings) {
+        for (const b of myBuildings) {
           if (b.type === 'turret' || b.type === 'rocket_turret') {
             const td = Math.hypot(midX - (b.tileX + 0.5), midY - (b.tileY + 0.5));
             if (td < 2.6) score += 14;
@@ -564,9 +617,8 @@ function findAiBuildingSpot(
         score += distFromConyard * 0.7;
       }
 
-      // Only run the BFS anti-enclosure check if this spot can beat our best score so far!
       if (score >= bestScore) continue;
-      if (!preservesBaseAccess(state, type, tx, ty)) continue;
+      if (!preservesBaseAccess(state, faction, type, tx, ty)) continue;
 
       bestScore = score;
       bestSpot = { x: tx, y: ty };

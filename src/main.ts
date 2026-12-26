@@ -1,7 +1,7 @@
 import './style.css';
 import { SoundEngine } from './audio/sound';
 import { BUILDINGS, DIFFICULTIES, HOUSES, UNITS } from './data/definitions';
-import { getMissionForHouse } from './data/missions';
+import { createSkirmishMission, getMissionForHouse } from './data/missions';
 import { CHEAT_DEFS, executeCheat, feedCheatSecret } from './engine/cheats';
 import { createInitialGameState } from './engine/mapgen';
 import {
@@ -31,13 +31,13 @@ import {
 import { DragBox, FormationPreview } from './render/renderer';
 import { GameRenderer3D } from './render/renderer3d';
 import { createSpriteBank } from './render/sprites';
-import { CampaignProgress, DifficultyId, GameState, PlayableHouseId } from './types';
+import { CampaignProgress, DifficultyId, GameState, PlayableHouseId, SkirmishConfig } from './types';
 import { Action, actionIds, cancelTarget, edgeDirection, loadSettings, showOptions, unitActions } from './ui/controls';
 import { GameHud } from './ui/hud';
 import {
   renderCampaignMapScreen,
   renderEndMissionModal,
-
+  renderSkirmishScreen,
   renderTitleScreen,
 } from './ui/screens';
 
@@ -97,6 +97,15 @@ class DuneApp {
   private selectedLevel = 1;
   private unlockAll = false;
   private difficulty: DifficultyId = loadDifficulty();
+  private skirmishConfig: SkirmishConfig = {
+    house: 'atreides',
+    opponentCount: 2,
+    diplomacy: 'ffa',
+    archetype: 'random',
+    difficulty: this.difficulty,
+    techLevel: 9,
+    hasSandworm: true,
+  };
   private settings = loadSettings();
   private dialog: HTMLDialogElement | null = null;
   private zoomAnchor: { x: number; y: number } | null = null;
@@ -196,8 +205,41 @@ class DuneApp {
         this.showCampaignMap();
       },
       () => this.openSaveLoadModal('load'),
-      hasAnySave()
+      hasAnySave(),
+      () => {
+        this.sound.play('select');
+        this.skirmishConfig.difficulty = this.difficulty;
+        this.showSkirmishSetup();
+      }
     );
+  }
+
+  private showSkirmishSetup(): void {
+    this.stopGameLoop();
+    renderSkirmishScreen(this.root, this.skirmishConfig, {
+      onBack: () => {
+        this.sound.play('select');
+        this.showTitle();
+      },
+      onChange: (next) => {
+        this.skirmishConfig = next;
+        this.difficulty = next.difficulty;
+        saveDifficulty(next.difficulty);
+        this.sound.play('select');
+        this.showSkirmishSetup();
+      },
+      onLaunch: (cfg) => {
+        this.skirmishConfig = cfg;
+        this.difficulty = cfg.difficulty;
+        saveDifficulty(cfg.difficulty);
+        this.sound.play('ready');
+        this.startSkirmish(cfg);
+      },
+      onOpenLoad: () => {
+        this.sound.play('select');
+        this.openSaveLoadModal('load');
+      },
+    });
   }
 
   private showCampaignMap(): void {
@@ -243,9 +285,28 @@ class DuneApp {
     );
   }
 
+  private freshRandomSeed(): number {
+    return ((Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0) || 1337;
+  }
+
   private startMission(house: PlayableHouseId, level: number): void {
     const mission = getMissionForHouse(house, level);
-    const state = createInitialGameState(mission, this.difficulty);
+    const state = createInitialGameState(mission, this.difficulty, {
+      randomSeed: this.freshRandomSeed(),
+      diplomacy: 'coalition',
+      isSkirmish: false,
+    });
+    this.launchGameState(state, false);
+  }
+
+  private startSkirmish(config: SkirmishConfig): void {
+    const mission = createSkirmishMission(config);
+    const state = createInitialGameState(mission, config.difficulty, {
+      randomSeed: this.freshRandomSeed(),
+      archetype: config.archetype,
+      diplomacy: config.diplomacy,
+      isSkirmish: true,
+    });
     this.launchGameState(state, false);
   }
 
@@ -405,8 +466,14 @@ class DuneApp {
     button('btn-save-game').onclick = () => next(() => this.openSaveLoadModal('save'));
     button('btn-load-game').onclick = () => next(() => this.openSaveLoadModal('load'));
     button('btn-help').onclick = () => next(() => this.openHelp());
-    button('btn-exit-map').onclick = () => next(() => this.confirm('Odejít na mapu?',
-      'Neuložený postup v bitvě se ztratí. Dokončené mise zůstanou zachované.', 'Odejít', () => this.showCampaignMap()));
+    const isSkirmish = Boolean(this.state?.isSkirmish);
+    button('btn-exit-map').textContent = isSkirmish ? 'Odejít ze Souboje' : 'Odejít na mapu';
+    button('btn-exit-map').onclick = () => next(() => this.confirm(
+      isSkirmish ? 'Odejít ze Souboje?' : 'Odejít na mapu?',
+      'Neuložený postup v bitvě se ztratí.',
+      'Odejít',
+      () => (isSkirmish ? this.showSkirmishSetup() : this.showCampaignMap())
+    ));
   }
 
   private openSaveLoadModal(mode: 'save' | 'load') {
@@ -782,7 +849,7 @@ class DuneApp {
   }
 
   private handleMissionEnd(state: GameState): void {
-    if (state.status === 'victory') {
+    if (state.status === 'victory' && !state.isSkirmish) {
       const list = this.progress.completedLevels[state.playerHouse] ?? [];
       if (!list.includes(state.mission.level)) {
         list.push(state.mission.level);
@@ -802,11 +869,13 @@ class DuneApp {
       state,
       () => {
         modal.remove();
-        this.showCampaignMap();
+        if (state.isSkirmish) this.showSkirmishSetup();
+        else this.showCampaignMap();
       },
       () => {
         modal.remove();
-        this.startMission(state.playerHouse, state.mission.level);
+        if (state.isSkirmish) this.startSkirmish(this.skirmishConfig);
+        else this.startMission(state.playerHouse, state.mission.level);
       }
     );
     document.body.appendChild(modal);

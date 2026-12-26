@@ -210,8 +210,8 @@ export class GameHud {
     setText(el['btn-pause'], state.paused ? '▶ Pokračovat' : 'Ⅱ Pauza');
     setText(el['btn-speed'], String(state.gameSpeed).replace('.', ',') + '×');
     const target = state.mission.harvestTarget ?? 1200;
-    const buildings = state.buildings.filter(b => b.team === 'enemy').length;
-    const units = state.units.filter(u => u.originalTeam === 'enemy').length;
+    const buildings = state.buildings.filter(b => b.team !== 'player').length;
+    const units = state.units.filter(u => u.team !== 'player' && u.originalTeam !== 'player').length;
     setText(el['hud-objective'], state.mission.objectiveType === 'harvest'
       ? `${format.format(Math.min(target, state.stats.spiceHarvested))} / ${format.format(target)} kr.`
       : `Budovy ${buildings} · Jednotky ${units}`);

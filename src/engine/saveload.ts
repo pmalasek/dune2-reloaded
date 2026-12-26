@@ -87,7 +87,16 @@ function packTiles(tiles: Tile[]): PackedTile[] {
   return tiles.map((t) => {
     const tIdx = Math.max(0, TERRAIN_TYPES.indexOf(t.terrain));
     const flags = (t.explored ? 1 : 0) | (t.visible ? 2 : 0);
-    const concrete = t.concreteOwner === 'player' ? 1 : t.concreteOwner === 'enemy' ? 2 : 0;
+    const concrete =
+      t.concreteOwner === 'player'
+        ? 1
+        : t.concreteOwner === 'enemy'
+          ? 2
+          : t.concreteOwner === 'enemy2'
+            ? 3
+            : t.concreteOwner === 'enemy3'
+              ? 4
+              : 0;
     return [
       tIdx,
       Math.round(t.spice * 10) / 10,
@@ -116,7 +125,16 @@ function unpackTiles(packed: PackedTile[], width: number, height: number): Tile[
       explored: (flags & 1) !== 0,
       visible: (flags & 2) !== 0,
       buildingId: buildingId >= 0 ? buildingId : null,
-      concreteOwner: concrete === 1 ? 'player' : concrete === 2 ? 'enemy' : null,
+      concreteOwner:
+        concrete === 1
+          ? 'player'
+          : concrete === 2
+            ? 'enemy'
+            : concrete === 3
+              ? 'enemy2'
+              : concrete === 4
+                ? 'enemy3'
+                : null,
     };
   }
   return tiles;
@@ -184,9 +202,27 @@ export function deserializeGameState(payload: SerializedSavePayload): GameState 
     return hitIds ? { ...pRest, hitIds: new Set(hitIds) } : { ...pRest };
   });
 
+  const enemyFactions =
+    Array.isArray(cloned.enemyFactions) && cloned.enemyFactions.length > 0
+      ? cloned.enemyFactions
+      : [
+          {
+            team: 'enemy' as const,
+            house: cloned.mission.enemyHouse,
+            econ: cloned.enemyEcon,
+            aiState: cloned.aiState,
+          },
+        ];
+
   return {
     ...cloned,
     difficulty: cloned.difficulty ?? 'normal',
+    diplomacy: cloned.diplomacy ?? 'coalition',
+    isSkirmish: Boolean(cloned.isSkirmish),
+    mapArchetype: cloned.mapArchetype ?? 'open_desert',
+    enemyFactions,
+    enemyEcon: enemyFactions[0].econ,
+    aiState: enemyFactions[0].aiState,
     cheats: cloned.cheats ?? { revealMap: false, instantBuild: false, godMode: false, used: false },
     tiles,
     projectiles: restoredProjectiles,

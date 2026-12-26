@@ -1,6 +1,15 @@
 import { DIFFICULTIES, HOUSES } from '../data/definitions';
 import { ARRAKIS_REGIONS, getMissionForHouse } from '../data/missions';
-import { CampaignProgress, DifficultyId, GameState, HouseId, PlayableHouseId } from '../types';
+import {
+  CampaignProgress,
+  DifficultyId,
+  DiplomacyMode,
+  GameState,
+  HouseId,
+  MapArchetype,
+  PlayableHouseId,
+  SkirmishConfig,
+} from '../types';
 
 export function houseEmblemSvg(house: PlayableHouseId): string {
   const h = HOUSES[house];
@@ -41,7 +50,8 @@ export function renderTitleScreen(
   progress: CampaignProgress,
   onSelectHouse: (house: PlayableHouseId) => void,
   onOpenLoad?: () => void,
-  hasSaves = false
+  hasSaves = false,
+  onOpenSkirmish?: () => void
 ): void {
   const houses: PlayableHouseId[] = ['atreides', 'harkonnen', 'ordos'];
   container.innerHTML = `
@@ -50,7 +60,10 @@ export function renderTitleScreen(
         <h1>DUNE II</h1>
         <div class="tagline">Arrakis Reborn</div>
         <div class="quote">„Kdo ovládá koření, ovládá celý vesmír.“</div>
-        ${hasSaves ? `<div class="title-actions"><button class="btn-secondary" id="btn-title-load">Načíst uloženou hru</button></div>` : ''}
+        <div class="title-actions">
+          <button class="btn-primary" id="btn-title-skirmish">⚔ Souboj (Každý proti každému)</button>
+          ${hasSaves ? `<button class="btn-secondary" id="btn-title-load">Načíst uloženou hru</button>` : ''}
+        </div>
       </div>
       <div class="house-grid">
         ${houses
@@ -84,6 +97,195 @@ export function renderTitleScreen(
     });
   });
   container.querySelector('#btn-title-load')?.addEventListener('click', () => onOpenLoad?.());
+  container.querySelector('#btn-title-skirmish')?.addEventListener('click', () => onOpenSkirmish?.());
+}
+
+const ARCHETYPE_LABELS: Record<MapArchetype, { name: string; desc: string }> = {
+  random: { name: 'Náhodný', desc: 'Generátor náhodně zvolí typ krajiny i startovní rohy.' },
+  open_desert: { name: 'Otevřená poušť', desc: 'Široké duny pro rychlé tankové manévry a bohaté skvrny koření.' },
+  mountain_pass: { name: 'Horský průsmyk', desc: 'Horský hřeben dělící mapu s několika průjezdy.' },
+  central_spice: { name: 'Centrální koření', desc: 'Obří pole bohatého koření uprostřed mapy – bitva o střed!' },
+  rock_islands: { name: 'Skalní souostroví', desc: 'Vícero skalních plošin ideálních pro expanzi a věže.' },
+};
+
+export function renderSkirmishScreen(
+  container: HTMLElement,
+  config: SkirmishConfig,
+  callbacks: {
+    onBack: () => void;
+    onChange: (next: SkirmishConfig) => void;
+    onLaunch: (cfg: SkirmishConfig) => void;
+    onOpenLoad?: () => void;
+  }
+): void {
+  const houses: PlayableHouseId[] = ['atreides', 'harkonnen', 'ordos'];
+  const rivalsMap: Record<PlayableHouseId, HouseId[]> = {
+    atreides: ['harkonnen', 'ordos', 'emperor'],
+    harkonnen: ['atreides', 'ordos', 'emperor'],
+    ordos: ['atreides', 'harkonnen', 'emperor'],
+  };
+  const opponents = rivalsMap[config.house].slice(0, config.opponentCount);
+
+  container.innerHTML = `
+    <div class="map-screen">
+      <div class="map-topbar">
+        <div class="map-topbar-left">
+          <button class="btn-secondary" id="btn-skirmish-back">← Hlavní menu</button>
+          <h2>⚔ Souboj na Arrakisu — Volná bitva</h2>
+        </div>
+        <div class="map-topbar-right">
+          <button class="btn-secondary" id="btn-skirmish-load">Načíst hru</button>
+        </div>
+      </div>
+
+      <div class="skirmish-layout">
+        <section class="skirmish-card">
+          <div class="skirmish-group">
+            <strong>Tvůj rod</strong>
+            <div class="skirmish-houses">
+              ${houses
+                .map((id) => {
+                  const h = HOUSES[id];
+                  return `<button type="button" class="skirmish-house-btn${config.house === id ? ' active' : ''}" data-sk-house="${id}" style="--card-accent:${h.colorLight}">
+                    <img src="/assets/crest-${id}.jpg" alt="${h.name}" />
+                    <span>${h.name}</span>
+                  </button>`;
+                })
+                .join('')}
+            </div>
+          </div>
+
+          <div class="skirmish-group">
+            <strong>Počet soupeřů</strong>
+            <div class="difficulty-picker">
+              ${([1, 2, 3] as const)
+                .map(
+                  (n) =>
+                    `<button type="button" class="diff-btn${config.opponentCount === n ? ' active' : ''}" data-sk-opp="${n}">${
+                      n === 1 ? '1 soupeř (1v1)' : n === 2 ? '2 soupeři (3 rody)' : '3 soupeři (4 rody)'
+                    }</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="skirmish-group">
+            <strong>Diplomacie</strong>
+            <div class="difficulty-picker">
+              <button type="button" class="diff-btn${config.diplomacy === 'ffa' ? ' active' : ''}" data-sk-dip="ffa">Každý proti každému (FFA)</button>
+              <button type="button" class="diff-btn${config.diplomacy === 'coalition' ? ' active' : ''}" data-sk-dip="coalition">Koalice AI proti tobě</button>
+            </div>
+            <div class="diff-desc">${
+              config.diplomacy === 'ffa'
+                ? 'Všechny rody na mapě bojují každý sám za sebe – AI rody útočí i na sebe navzájem!'
+                : 'Všechny AI rody jsou spojenci a útočí společně proti tvé základně.'
+            }</div>
+          </div>
+
+          <div class="skirmish-group">
+            <strong>Typ mapy</strong>
+            <div class="difficulty-picker skirmish-arch">
+              ${(Object.keys(ARCHETYPE_LABELS) as MapArchetype[])
+                .map(
+                  (a) =>
+                    `<button type="button" class="diff-btn${config.archetype === a ? ' active' : ''}" data-sk-arch="${a}">${ARCHETYPE_LABELS[a].name}</button>`
+                )
+                .join('')}
+            </div>
+            <div class="diff-desc">${ARCHETYPE_LABELS[config.archetype].desc}</div>
+          </div>
+
+          <div class="skirmish-row-2">
+            <div class="skirmish-group">
+              <strong>Obtížnost AI</strong>
+              <div class="difficulty-picker">
+                ${(['easy', 'normal', 'hard'] as DifficultyId[])
+                  .map(
+                    (d) =>
+                      `<button type="button" class="diff-btn${config.difficulty === d ? ' active' : ''}" data-sk-diff="${d}">${DIFFICULTIES[d].name}</button>`
+                  )
+                  .join('')}
+              </div>
+            </div>
+
+            <div class="skirmish-group">
+              <strong>Technika &amp; Červi</strong>
+              <div class="difficulty-picker">
+                <button type="button" class="diff-btn${config.techLevel === 9 ? ' active' : ''}" data-sk-tech="9">Plný arzenál</button>
+                <button type="button" class="diff-btn${config.techLevel === 5 ? ' active' : ''}" data-sk-tech="5">Bez superzbraní</button>
+                <button type="button" class="diff-btn${config.hasSandworm ? ' active' : ''}" data-sk-worm="1">Červi: ${config.hasSandworm ? 'ZAP' : 'VYP'}</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <aside class="mentat-panel">
+          <div class="mentat-header">
+            ${mentatPortraitHtml(config.house)}
+            <div>
+              <div style="font-size:0.74rem;color:var(--amber);text-transform:uppercase;letter-spacing:0.1em;">
+                Přehled bitvy
+              </div>
+              <div style="font-size:1.12rem;font-weight:800;color:var(--text);">
+                ${config.diplomacy === 'ffa' ? `Souboj ${config.opponentCount + 1} rodů` : `Koalice ${config.opponentCount} rodů`}
+              </div>
+              <div style="font-size:0.8rem;color:var(--text-dim);">
+                Náhodná mapa · ${ARCHETYPE_LABELS[config.archetype].name}
+              </div>
+            </div>
+          </div>
+
+          <div class="brief-box">
+            <strong>Účastníci bitvy</strong>
+            <div class="skirmish-roster">
+              <div><span style="color:${HOUSES[config.house].colorLight};font-weight:800;">★ ${HOUSES[config.house].name}</span> (Ty)</div>
+              ${opponents
+                .map(
+                  (h, idx) =>
+                    `<div><span style="color:${HOUSES[h].colorLight};font-weight:700;">⚔ ${HOUSES[h].name}</span> (AI ${idx + 1})</div>`
+                )
+                .join('')}
+            </div>
+          </div>
+
+          <div class="brief-box">
+            <strong>Pravidla souboje</strong>
+            Všichni účastníci startují v náhodných rozích mapy se stejnou základní základnou (Stavební dvůr, Větrná past, Rafinérie + Těžař). Vyhrává poslední rod na bojišti!
+          </div>
+
+          <button class="btn-primary" id="btn-launch-skirmish" style="margin-top:auto;padding:13px;font-size:1.02rem;">
+            Zahájit Souboj →
+          </button>
+        </aside>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#btn-skirmish-back')?.addEventListener('click', callbacks.onBack);
+  container.querySelector('#btn-skirmish-load')?.addEventListener('click', () => callbacks.onOpenLoad?.());
+  container.querySelector('#btn-launch-skirmish')?.addEventListener('click', () => callbacks.onLaunch(config));
+
+  container.querySelectorAll<HTMLButtonElement>('[data-sk-house]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onChange({ ...config, house: btn.dataset.skHouse as PlayableHouseId }));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-sk-opp]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onChange({ ...config, opponentCount: Number(btn.dataset.skOpp) as 1 | 2 | 3 }));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-sk-dip]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onChange({ ...config, diplomacy: btn.dataset.skDip as DiplomacyMode }));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-sk-arch]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onChange({ ...config, archetype: btn.dataset.skArch as MapArchetype }));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-sk-diff]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onChange({ ...config, difficulty: btn.dataset.skDiff as DifficultyId }));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-sk-tech]').forEach((btn) => {
+    btn.addEventListener('click', () => callbacks.onChange({ ...config, techLevel: Number(btn.dataset.skTech) as 5 | 9 }));
+  });
+  container.querySelector<HTMLButtonElement>('[data-sk-worm]')?.addEventListener('click', () => {
+    callbacks.onChange({ ...config, hasSandworm: !config.hasSandworm });
+  });
 }
 
 export function renderCampaignMapScreen(
@@ -212,6 +414,7 @@ export function renderCampaignMapScreen(
             <strong>Nepřátelská síla</strong>
             <span style="color:${enemyHouseDef.colorLight};font-weight:700;">${enemyHouseDef.name}</span>
             ${mission.secondEnemyHouse ? ` + <span style="color:${HOUSES[mission.secondEnemyHouse].colorLight};font-weight:700;">${HOUSES[mission.secondEnemyHouse].name}</span>` : ''}
+            ${mission.thirdEnemyHouse ? ` + <span style="color:${HOUSES[mission.thirdEnemyHouse].colorLight};font-weight:700;">${HOUSES[mission.thirdEnemyHouse].name}</span>` : ''}
             ${mission.hasSandworm ? ' • <span style="color:#ff9c5c;">⚠ Aktivita písečných červů!</span>' : ''}
           </div>
 
@@ -302,8 +505,8 @@ export function renderEndMissionModal(
         <span>Vlastní ztráty</span><span class="val">${state.stats.unitsLost}</span>
       </div>
       <div style="display:flex;gap:10px;justify-content:flex-end;">
-        <button class="btn-secondary" id="btn-retry-mission">Hrát znovu</button>
-        <button class="btn-primary" id="btn-back-map">Mapa Arrakisu →</button>
+        <button class="btn-secondary" id="btn-retry-mission">${state.isSkirmish ? 'Nová mapa' : 'Hrát znovu'}</button>
+        <button class="btn-primary" id="btn-back-map">${state.isSkirmish ? 'Nastavení Souboje →' : 'Mapa Arrakisu →'}</button>
       </div>
     </div>
   `;
