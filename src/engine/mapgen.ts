@@ -1,7 +1,8 @@
-import { BUILDINGS, UNITS } from '../data/definitions';
+import { BUILDINGS, DIFFICULTIES, UNITS } from '../data/definitions';
 import {
   Building,
   BuildingType,
+  DifficultyId,
   GameState,
   HouseId,
   MissionConfig,
@@ -78,7 +79,11 @@ function createEmptyEconomy(credits: number): TeamEconomy {
   };
 }
 
-export function createInitialGameState(mission: MissionConfig): GameState {
+export function createInitialGameState(
+  mission: MissionConfig,
+  difficulty: DifficultyId = 'normal'
+): GameState {
+  const diff = DIFFICULTIES[difficulty];
   const rng = new SeededRng(mission.seed);
   const w = mission.mapWidth;
   const h = mission.mapHeight;
@@ -206,6 +211,7 @@ export function createInitialGameState(mission: MissionConfig): GameState {
 
   const state: GameState = {
     mission,
+    difficulty,
     playerHouse: mission.house,
     mapWidth: w,
     mapHeight: h,
@@ -218,8 +224,8 @@ export function createInitialGameState(mission: MissionConfig): GameState {
     worms: [],
     markers: [],
     alerts: [],
-    playerEcon: createEmptyEconomy(mission.startingCredits),
-    enemyEcon: createEmptyEconomy(mission.enemyCredits),
+    playerEcon: createEmptyEconomy(Math.round(mission.startingCredits * diff.playerCreditsMult)),
+    enemyEcon: createEmptyEconomy(Math.round(mission.enemyCredits * diff.enemyCreditsMult)),
     nextEntityId: 1,
     time: 0,
     paused: false,
@@ -232,8 +238,8 @@ export function createInitialGameState(mission: MissionConfig): GameState {
       buildingsDestroyed: 0,
     },
     aiState: {
-      attackTimer: mission.aiAttackInterval * 0.85,
-      buildTimer: 8,
+      attackTimer: mission.aiAttackInterval * diff.aiAttackIntervalMult + diff.aiInitialGraceSeconds,
+      buildTimer: Math.round(8 * diff.aiBuildDelayMult),
       waveCount: 0,
       baseCenterX: enemyBaseX,
       baseCenterY: enemyBaseY,

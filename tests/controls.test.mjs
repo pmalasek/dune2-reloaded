@@ -232,3 +232,15 @@ test('multiple workers can build independently and one worker can chain two plac
   assert.equal(state.playerEcon.buildingQueue.length, 0);
   assert.equal(state.tiles[(y + 2) * state.mapWidth + x - 1].terrain, 'concrete');
 });
+
+test('difficulty presets scale starting credits and initial AI attack timer', () => {
+  const mission = getMissionForHouse('atreides', 6);
+  const easy = createInitialGameState(mission, 'easy');
+  const normal = createInitialGameState(mission, 'normal');
+  const hard = createInitialGameState(mission, 'hard');
+  assert(easy.playerEcon.credits > normal.playerEcon.credits);
+  assert(normal.playerEcon.credits > hard.playerEcon.credits);
+  assert(easy.enemyEcon.credits < normal.enemyEcon.credits);
+  assert(easy.aiState.attackTimer > normal.aiState.attackTimer);
+  assert(normal.aiState.attackTimer > hard.aiState.attackTimer);
+});

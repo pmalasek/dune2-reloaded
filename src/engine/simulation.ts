@@ -1,4 +1,4 @@
-import { BUILDINGS, HOUSES, UNITS, WEAPONS } from '../data/definitions';
+import { BUILDINGS, DIFFICULTIES, HOUSES, UNITS, WEAPONS } from '../data/definitions';
 import {
   Building,
   BuildingType,
@@ -1616,7 +1616,8 @@ function detonateProjectile(state: GameState, p: Projectile, cb?: SimCallbacks):
 }
 
 function applyDamageToUnit(state: GameState, u: Unit, amount: number, attackerTeam: Team): void {
-  u.hp -= amount;
+  const mult = attackerTeam === 'enemy' ? DIFFICULTIES[state.difficulty].enemyDamageMult : 1;
+  u.hp -= amount * mult;
   if (u.team === 'player' && attackerTeam === 'enemy') {
     if (u.type === 'harvester') {
       pushAlert(state, 'Pozor! Náš těžař je pod palbou!', 'danger', u.x, u.y);
@@ -1632,7 +1633,8 @@ function applyDamageToUnit(state: GameState, u: Unit, amount: number, attackerTe
 }
 
 function applyDamageToBuilding(state: GameState, b: Building, amount: number, attackerTeam: Team): void {
-  b.hp -= amount;
+  const mult = attackerTeam === 'enemy' ? DIFFICULTIES[state.difficulty].enemyDamageMult : 1;
+  b.hp -= amount * mult;
   if (b.team === 'player' && attackerTeam === 'enemy') {
     pushAlert(state, 'Naše základna je pod útokem!', 'danger', b.tileX + 1, b.tileY + 1);
   }
@@ -1789,10 +1791,10 @@ function updateSandworms(state: GameState, dt: number, cb?: SimCallbacks): void 
       continue;
     }
 
-    // Look for juicy vehicles vibrating on open sand (after 20s initial mission grace period)
+    // Look for juicy vehicles vibrating on open sand (after difficulty-scaled initial grace period)
     let prey: Unit | null = null;
     let bestD = 14;
-    if (state.time > 20) {
+    if (state.time > DIFFICULTIES[state.difficulty].wormGraceSeconds) {
       for (const u of state.units) {
         if (u.hp <= 0 || !isSandTile(u.x, u.y)) continue;
         const d = Math.hypot(u.x - w.x, u.y - w.y);

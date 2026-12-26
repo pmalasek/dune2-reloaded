@@ -556,29 +556,23 @@ export function createBuildingMesh3D(type: BuildingType, house: HouseId): Buildi
 }
 
 export function createUnitMesh3D(type: UnitType, house: HouseId): UnitMesh3D {
-  const hDef = HOUSES[house];
   const group = new THREE.Group();
   const chassis = new THREE.Group();
   group.add(chassis);
 
-  const houseMat = getMat(hDef.color, 0.42, 0.38);
-  const houseLightMat = getMat(hDef.colorLight, 0.36, 0.4);
-  const houseDarkMat = getMat(hDef.colorDark, 0.52, 0.35);
-  const trackMat = getMat(0x1f2228, 0.85, 0.2);
-  const steelMat = getMat(0x9ca4b0, 0.38, 0.62);
-  const darkSteelMat = getMat(0x3a4048, 0.5, 0.5);
-  const yellowMat = getMat(0xeab734, 0.4, 0.35);
-  const cyanGlow = getMat(0x6cf4ff, 0.2, 0.1, 0x3ad8ff, 1.5);
-  const redGlow = getMat(0xff5252, 0.2, 0.1, 0xff2626, 1.5);
-  const greenGlow = getMat(0x62ff7c, 0.2, 0.1, 0x2de84e, 1.5);
-  const spiceMat = getMat(0xe86b1c, 0.78, 0.1, 0x8a2c08, 0.35);
+  const M = getBuildingMaterials(house);
+  const trackMat = getMat(0x23252a, 0.86, 0.25);
+  const greenGlow = getMat(0x5eff7c, 0.2, 0.1, 0x2de84e, 1.5);
+  const fremenSuit = getMat(0xb08d5b, 0.82, 0.08);
+  const fremenHelm = getMat(0x52402c, 0.85, 0.08);
+  const saboteurSuit = getMat(0x1f3326, 0.55, 0.3);
 
   const selRadius =
     type === 'devastator' || type === 'harvester' || type === 'mcv'
-      ? 0.66
+      ? 0.68
       : type === 'infantry' || type === 'trooper' || type === 'fremen' || type === 'saboteur'
-        ? 0.42
-        : 0.55;
+        ? 0.44
+        : 0.56;
 
   const selectionRing = new THREE.Mesh(
     new THREE.RingGeometry(selRadius - 0.05, selRadius, 24),
@@ -605,46 +599,53 @@ export function createUnitMesh3D(type: UnitType, house: HouseId): UnitMesh3D {
     deviatedRing,
   };
 
-  // 1. 3-Soldier 3D Tactical Infantry Fireteams
+  // 1. 3-Soldier Tactical Desert Infantry Fireteams (unified PBR armor & stillsuits)
   if (type === 'infantry' || type === 'trooper' || type === 'fremen' || type === 'saboteur') {
     const offsets =
       type === 'saboteur'
         ? [[0, 0]]
         : [
             [0.14, 0],
-            [-0.12, -0.15],
-            [-0.12, 0.15],
+            [-0.12, -0.16],
+            [-0.12, 0.16],
           ];
     const suitMat =
-      type === 'fremen'
-        ? getMat(0xc9a36a, 0.75, 0.1)
-        : type === 'saboteur'
-          ? getMat(0x213628, 0.55, 0.25)
-          : houseMat;
-    const helmMat =
-      type === 'fremen' ? getMat(0x5e4933, 0.8, 0.1) : getMat(0xd6dce5, 0.45, 0.3);
+      type === 'fremen' ? fremenSuit : type === 'saboteur' ? saboteurSuit : M.unitMain;
+    const helmMat = type === 'fremen' ? fremenHelm : type === 'saboteur' ? M.darkSteel : M.steel;
 
     const soldiers: THREE.Object3D[] = [];
     for (const [ox, oz] of offsets) {
       const s = new THREE.Group();
       s.position.set(ox, 0, oz);
       for (const side of [-1, 1]) {
-        addBox(s, 0.08, 0.18, 0.065, side * 0.035, 0.1, side * 0.05, darkSteelMat);
-        addBox(s, 0.15, 0.07, 0.07, 0.07, 0.29, side * 0.095, suitMat);
+        addBox(s, 0.08, 0.18, 0.065, side * 0.03, 0.1, side * 0.05, M.darkSteel);
+        addBox(s, 0.14, 0.075, 0.07, 0.06, 0.29, side * 0.095, suitMat);
       }
-      addBox(s, 0.13, 0.2, 0.18, 0, 0.28, 0, suitMat);
+      // Armored breastplate + tactical backpack
+      addMonolith(s, 0.15, 0.2, 0.19, 0.82, 0, 0.28, 0, suitMat);
+      addBox(s, 0.07, 0.15, 0.12, -0.09, 0.3, 0, M.sandstoneDark);
+      // Helmet + visor
       const head = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), helmMat);
       head.position.set(0.01, 0.43, 0);
       head.castShadow = true;
       s.add(head);
-      if (type === 'fremen') {
-        addBox(s, 0.04, 0.03, 0.09, 0.07, 0.43, 0, cyanGlow, false);
-      }
+      addBox(
+        s,
+        0.04,
+        0.032,
+        0.09,
+        0.072,
+        0.43,
+        0,
+        type === 'fremen' ? M.windowCyan : type === 'saboteur' ? greenGlow : M.darkSteel,
+        false
+      );
       if (type === 'trooper' || type === 'fremen') {
-        const tube = addCyl(s, 0.028, 0.028, 0.34, 6, 0.12, 0.34, 0.09, darkSteelMat);
+        const tube = addCyl(s, 0.028, 0.032, 0.36, 8, 0.12, 0.35, 0.095, M.darkSteel);
         tube.rotation.z = Math.PI * 0.5;
+        addBox(s, 0.05, 0.05, 0.05, 0.3, 0.35, 0.095, M.copper, false);
       } else {
-        addBox(s, 0.24, 0.035, 0.035, 0.14, 0.28, 0.08, darkSteelMat);
+        addBox(s, 0.26, 0.036, 0.036, 0.15, 0.28, 0.085, M.darkSteel);
       }
       chassis.add(s);
       soldiers.push(s);
@@ -653,156 +654,208 @@ export function createUnitMesh3D(type: UnitType, house: HouseId): UnitMesh3D {
     return result;
   }
 
-  // 2. Vehicles & Tanks (front faces +X)
+  // 2. Unified Brutalist PBR Vehicles & Tanks (front faces +X)
   if (type === 'trike' || type === 'raider') {
-    const w1 = addCyl(chassis, 0.12, 0.12, 0.08, 10, -0.18, 0.12, -0.22, trackMat);
-    w1.rotation.x = Math.PI * 0.5;
-    const w2 = addCyl(chassis, 0.12, 0.12, 0.08, 10, -0.18, 0.12, 0.22, trackMat);
-    w2.rotation.x = Math.PI * 0.5;
-    const w3 = addCyl(chassis, 0.11, 0.11, 0.09, 10, 0.22, 0.11, 0, trackMat);
-    w3.rotation.x = Math.PI * 0.5;
-    addBox(chassis, 0.48, 0.15, 0.32, -0.02, 0.2, 0, houseMat);
-    addBox(chassis, 0.18, 0.14, 0.22, -0.05, 0.33, 0, darkSteelMat);
+    for (const [wx, wz, r] of [
+      [-0.2, -0.23, 0.12],
+      [-0.2, 0.23, 0.12],
+      [0.24, 0, 0.11],
+    ] as const) {
+      const wh = addCyl(chassis, r, r, 0.085, 12, wx, r, wz, trackMat);
+      wh.rotation.x = Math.PI * 0.5;
+      const hub = addCyl(chassis, r * 0.45, r * 0.45, 0.095, 8, wx, r, wz, M.steel, false);
+      hub.rotation.x = Math.PI * 0.5;
+    }
+    addMonolith(chassis, 0.54, 0.16, 0.34, 0.82, -0.02, 0.2, 0, M.unitMain);
+    addMonolith(chassis, 0.24, 0.14, 0.24, 0.72, -0.06, 0.34, 0, M.unitAccent);
+    addBox(chassis, 0.06, 0.065, 0.2, 0.22, 0.23, 0, M.windowAmber, false);
     const barrel = new THREE.Group();
-    addBox(barrel, 0.36, 0.05, 0.05, 0.21, 0.38, 0, steelMat);
+    const gun = addCyl(barrel, 0.024, 0.03, 0.38, 6, 0.22, 0.39, 0, M.steel);
+    gun.rotation.z = Math.PI * 0.5;
     chassis.add(barrel);
-    addBox(chassis, 0.06, 0.065, 0.22, 0.21, 0.23, 0, cyanGlow, false);
     result.barrel = barrel;
   } else if (type === 'quad') {
     for (const [wx, wz] of [
-      [-0.2, -0.25],
-      [-0.2, 0.25],
-      [0.2, -0.25],
-      [0.2, 0.25],
+      [-0.22, -0.26],
+      [-0.22, 0.26],
+      [0.22, -0.26],
+      [0.22, 0.26],
     ]) {
-      const wh = addCyl(chassis, 0.13, 0.13, 0.09, 10, wx, 0.13, wz, trackMat);
+      const wh = addCyl(chassis, 0.13, 0.13, 0.095, 12, wx, 0.13, wz, trackMat);
       wh.rotation.x = Math.PI * 0.5;
+      const hub = addCyl(chassis, 0.055, 0.055, 0.105, 8, wx, 0.13, wz, M.steel, false);
+      hub.rotation.x = Math.PI * 0.5;
     }
-    addBox(chassis, 0.58, 0.2, 0.4, 0, 0.24, 0, houseMat);
-    addBox(chassis, 0.26, 0.14, 0.28, -0.04, 0.38, 0, houseLightMat);
+    addMonolith(chassis, 0.64, 0.22, 0.44, 0.84, 0, 0.25, 0, M.unitMain);
+    addMonolith(chassis, 0.32, 0.14, 0.3, 0.76, -0.05, 0.41, 0, M.unitAccent);
+    addBox(chassis, 0.05, 0.07, 0.24, 0.26, 0.28, 0, M.windowCyan, false);
     const barrel = new THREE.Group();
-    addBox(barrel, 0.32, 0.06, 0.06, 0.2, 0.38, -0.12, steelMat);
-    addBox(barrel, 0.32, 0.06, 0.06, 0.2, 0.38, 0.12, steelMat);
+    for (const pz of [-0.14, 0.14]) {
+      const b = addCyl(barrel, 0.028, 0.032, 0.36, 6, 0.22, 0.4, pz, M.steel);
+      b.rotation.z = Math.PI * 0.5;
+    }
     chassis.add(barrel);
     result.barrel = barrel;
   } else if (type === 'harvester') {
-    addBox(chassis, 0.92, 0.22, 0.18, -0.04, 0.12, -0.32, trackMat);
-    addBox(chassis, 0.92, 0.22, 0.18, -0.04, 0.12, 0.32, trackMat);
-    addBox(chassis, 0.84, 0.3, 0.52, -0.05, 0.26, 0, steelMat);
-    addBox(chassis, 0.32, 0.26, 0.46, -0.32, 0.5, 0, houseMat);
-    addBox(chassis, 0.06, 0.12, 0.36, -0.15, 0.52, 0, cyanGlow, false);
-    const roller = addCyl(chassis, 0.14, 0.14, 0.64, 10, 0.48, 0.18, 0, yellowMat);
-    roller.rotation.x = Math.PI * 0.5;
-    result.roller = roller;
+    // Brutalist Industrial Desert Spice Crawler (matches Refinery architecture!)
     for (const side of [-1, 1]) {
-      addBox(chassis, 0.78, 0.08, 0.11, -0.04, 0.29, side * 0.33, yellowMat);
-      addBox(chassis, 0.49, 0.11, 0.06, 0.09, 0.51, side * 0.22, steelMat);
+      addBox(chassis, 0.96, 0.22, 0.19, -0.04, 0.12, side * 0.33, trackMat);
+      // Armored sand-skirt guard + weathered hazard stripe
+      addMonolith(chassis, 0.9, 0.12, 0.16, 0.88, -0.04, 0.27, side * 0.34, M.sandstoneDark);
+      addBox(chassis, 0.72, 0.045, 0.04, -0.04, 0.29, side * 0.42, M.hazard, false);
+      addBox(chassis, 0.5, 0.12, 0.06, 0.08, 0.51, side * 0.23, M.steel);
     }
-    addBox(chassis, 0.42, 0.14, 0.42, 0.1, 0.42, 0, darkSteelMat);
-    const spicePile = addBox(chassis, 0.36, 0.22, 0.36, 0.1, 0.46, 0, spiceMat, false);
+    // Heavy steel lower hull
+    addMonolith(chassis, 0.88, 0.3, 0.54, 0.9, -0.05, 0.27, 0, M.steel);
+    // Rear elevated battered House cockpit cab + panoramic cyan visor + exhaust pipes
+    addMonolith(chassis, 0.38, 0.28, 0.48, 0.82, -0.32, 0.52, 0, M.unitMain);
+    addBox(chassis, 0.06, 0.11, 0.34, -0.15, 0.53, 0, M.windowCyan, false);
+    for (const ez of [-0.16, 0.16]) {
+      addCyl(chassis, 0.035, 0.045, 0.26, 6, -0.46, 0.66, ez, M.darkSteel);
+    }
+    // Rotating front spiked metallic/copper spice-collector drum
+    const roller = new THREE.Group();
+    roller.position.set(0.49, 0.18, 0);
+    const drum = addCyl(roller, 0.13, 0.13, 0.66, 12, 0, 0, 0, M.copper);
+    drum.rotation.x = Math.PI * 0.5;
+    addBox(roller, 0.32, 0.05, 0.62, 0, 0, 0, M.gold, false);
+    addBox(roller, 0.05, 0.32, 0.62, 0, 0, 0, M.gold, false);
+    chassis.add(roller);
+    result.roller = roller;
+    // Open ribbed cargo hopper + rising crystalline spice mound!
+    addBox(chassis, 0.46, 0.15, 0.44, 0.1, 0.42, 0, M.darkSteel);
+    const spicePile = addBox(chassis, 0.38, 0.24, 0.38, 0.1, 0.46, 0, M.spiceCrystal, false);
     spicePile.scale.y = 0.05;
     result.spicePile = spicePile;
   } else if (type === 'builder') {
-    for (const z of [-0.25, 0.25]) addBox(chassis, 0.81, 0.19, 0.15, 0, 0.11, z, trackMat);
-    addBox(chassis, 0.76, 0.21, 0.46, 0, 0.23, 0, houseMat);
-    addBox(chassis, 0.3, 0.23, 0.39, -0.2, 0.43, 0, yellowMat);
-    addBox(chassis, 0.22, 0.11, 0.41, -0.16, 0.44, 0, darkSteelMat);
-    addBox(chassis, 0.08, 0.08, 0.08, -0.24, 0.58, 0, cyanGlow, false);
-    addBox(chassis, 0.14, 0.49, 0.15, 0.12, 0.52, 0, steelMat).rotation.z = -0.35;
-    addBox(chassis, 0.52, 0.11, 0.13, 0.34, 0.75, 0, yellowMat);
-    addBox(chassis, 0.04, 0.22, 0.04, 0.56, 0.61, 0, trackMat);
-    addBox(chassis, 0.13, 0.07, 0.16, 0.56, 0.49, 0, yellowMat);
-  } else if (type === 'mcv') {
-    addBox(chassis, 0.98, 0.2, 0.16, 0, 0.11, -0.34, trackMat);
-    addBox(chassis, 0.98, 0.2, 0.16, 0, 0.11, 0.34, trackMat);
-    addBox(chassis, 0.92, 0.32, 0.56, 0, 0.28, 0, houseMat);
-    addBox(chassis, 0.55, 0.16, 0.22, -0.08, 0.5, 0, yellowMat);
-    addBox(chassis, 0.18, 0.28, 0.46, 0.38, 0.38, 0, yellowMat);
-  } else if (type === 'devastator') {
-    for (const [tx, tz] of [
-      [-0.28, -0.4],
-      [0.28, -0.4],
-      [-0.28, 0.4],
-      [0.28, 0.4],
-    ]) {
-      addBox(chassis, 0.44, 0.24, 0.2, tx, 0.12, tz, trackMat);
+    // Rugged Brutalist Arrakis Engineering Crawler
+    for (const z of [-0.26, 0.26]) {
+      addBox(chassis, 0.84, 0.19, 0.16, 0, 0.11, z, trackMat);
+      addBox(chassis, 0.78, 0.07, 0.15, 0, 0.22, z, M.sandstoneDark);
     }
-    addBox(chassis, 0.98, 0.32, 0.68, 0, 0.28, 0, houseMat);
-    addBox(chassis, 0.24, 0.26, 0.36, -0.42, 0.42, 0, redGlow, false);
+    addMonolith(chassis, 0.78, 0.22, 0.48, 0.88, 0, 0.24, 0, M.unitMain);
+    addBox(chassis, 0.14, 0.1, 0.46, 0.36, 0.2, 0, M.hazard, false);
+    // Armored operator cab with glowing cyan visor + amber work beacon
+    addMonolith(chassis, 0.34, 0.24, 0.4, 0.82, -0.2, 0.45, 0, M.unitAccent);
+    addBox(chassis, 0.06, 0.1, 0.3, -0.05, 0.46, 0, M.windowCyan, false);
+    addCyl(chassis, 0.045, 0.045, 0.07, 8, -0.22, 0.6, 0, M.windowAmber, false);
+    // Articulated lattice crane arm with hoist
+    addBox(chassis, 0.13, 0.48, 0.14, 0.12, 0.52, 0, M.darkSteel).rotation.z = -0.36;
+    addBox(chassis, 0.54, 0.09, 0.13, 0.34, 0.75, 0, M.gold);
+    addCyl(chassis, 0.015, 0.015, 0.22, 6, 0.56, 0.61, 0, M.steel, false);
+    addBox(chassis, 0.12, 0.06, 0.15, 0.56, 0.48, 0, M.hazard, false);
+  } else if (type === 'mcv') {
+    for (const z of [-0.35, 0.35]) {
+      addBox(chassis, 1.0, 0.2, 0.18, 0, 0.11, z, trackMat);
+      addBox(chassis, 0.94, 0.08, 0.17, 0, 0.23, z, M.sandstoneDark);
+    }
+    addMonolith(chassis, 0.96, 0.32, 0.58, 0.9, 0, 0.29, 0, M.unitMain);
+    addBox(chassis, 0.6, 0.14, 0.24, -0.1, 0.51, 0, M.gold);
+    addMonolith(chassis, 0.28, 0.28, 0.5, 0.84, 0.34, 0.44, 0, M.unitAccent);
+    addBox(chassis, 0.06, 0.11, 0.38, 0.46, 0.46, 0, M.windowCyan, false);
+    addBox(chassis, 0.12, 0.12, 0.54, 0.44, 0.22, 0, M.hazard, false);
+  } else if (type === 'devastator') {
+    // Colossal Quad-Tracked Brutalist Siege Dreadnought!
+    for (const [tx, tz] of [
+      [-0.3, -0.41],
+      [0.3, -0.41],
+      [-0.3, 0.41],
+      [0.3, 0.41],
+    ]) {
+      addBox(chassis, 0.46, 0.24, 0.21, tx, 0.12, tz, trackMat);
+      addBox(chassis, 0.42, 0.08, 0.19, tx, 0.26, tz, M.darkSteel);
+    }
+    addMonolith(chassis, 1.06, 0.34, 0.72, 0.88, 0, 0.3, 0, M.unitMain);
+    addBox(chassis, 0.14, 0.16, 0.62, 0.48, 0.24, 0, M.sandstoneDark);
+    // Exposed glowing molten nuclear reactor core behind louver cage
+    addBox(chassis, 0.24, 0.26, 0.38, -0.44, 0.44, 0, M.furnaceGlow, false);
+    addBox(chassis, 0.26, 0.05, 0.4, -0.44, 0.57, 0, M.vent, false);
 
     const turret = new THREE.Group();
-    turret.position.set(0.04, 0.54, 0);
-    addBox(turret, 0.62, 0.28, 0.58, 0, 0, 0, houseDarkMat);
-    addBox(turret, 0.34, 0.12, 0.34, -0.04, 0.16, 0, redGlow, false);
+    turret.position.set(0.04, 0.56, 0);
+    addMonolith(turret, 0.66, 0.3, 0.62, 0.78, 0, 0, 0, M.unitAccent);
+    addBox(turret, 0.34, 0.1, 0.34, -0.06, 0.17, 0, M.furnaceGlow, false);
     const barrel = new THREE.Group();
-    const b1 = addCyl(barrel, 0.055, 0.065, 0.65, 8, 0.46, 0, -0.18, darkSteelMat);
-    b1.rotation.z = Math.PI * 0.5;
-    const b2 = addCyl(barrel, 0.055, 0.065, 0.65, 8, 0.46, 0, 0.18, darkSteelMat);
-    b2.rotation.z = Math.PI * 0.5;
-    addBox(barrel, 0.32, 0.04, 0.04, 0.44, 0.05, -0.18, yellowMat, false);
-    addBox(barrel, 0.32, 0.04, 0.04, 0.44, 0.05, 0.18, yellowMat, false);
+    for (const bz of [-0.19, 0.19]) {
+      const b = addCyl(barrel, 0.055, 0.07, 0.72, 10, 0.48, 0, bz, M.darkSteel);
+      b.rotation.z = Math.PI * 0.5;
+      addBox(barrel, 0.34, 0.045, 0.045, 0.46, 0.055, bz, M.windowAmber, false);
+      addBox(barrel, 0.12, 0.12, 0.12, 0.82, 0, bz, M.steel);
+    }
     turret.add(barrel);
     group.add(turret);
     result.turret = turret;
     result.barrel = barrel;
   } else {
+    // Unified Brutalist PBR Combat Tank, Siege Tank, Launcher, Sonic Tank, Deviator
     const big = type === 'siege_tank';
-    const len = big ? 0.92 : 0.78;
-    const wid = big ? 0.68 : 0.56;
+    const len = big ? 0.96 : 0.82;
+    const wid = big ? 0.7 : 0.58;
 
-    addBox(chassis, len, 0.18, 0.15, 0, 0.1, -wid * 0.5 + 0.06, trackMat);
-    addBox(chassis, len, 0.18, 0.15, 0, 0.1, wid * 0.5 - 0.06, trackMat);
+    // Heavy caterpillar tracks + armored side skirts + tactical headlights
     for (const side of [-1, 1]) {
-      addBox(chassis, len * 0.82, 0.085, 0.115, 0, 0.24, side * (wid * 0.5 - 0.07), houseDarkMat);
-      addBox(chassis, 0.05, 0.05, 0.075, len * 0.41, 0.26, side * (wid * 0.5 - 0.07), cyanGlow, false);
+      const tz = side * (wid * 0.5 - 0.065);
+      addBox(chassis, len, 0.18, 0.16, 0, 0.1, tz, trackMat);
+      addMonolith(chassis, len * 0.9, 0.095, 0.15, 0.9, 0, 0.23, tz, M.houseDark);
+      addBox(chassis, 0.05, 0.05, 0.075, len * 0.43, 0.25, tz, M.windowAmber, false);
     }
-    addBox(chassis, len - 0.08, 0.22, wid - 0.2, 0, 0.22, 0, houseMat);
-    addBox(chassis, 0.18, 0.12, wid - 0.28, -len * 0.34, 0.34, 0, darkSteelMat);
+    // Battered sloped armored glacis hull + rear engine louvers
+    addMonolith(chassis, len - 0.06, 0.24, wid - 0.18, 0.86, 0, 0.24, 0, M.unitMain);
+    addBox(chassis, 0.2, 0.08, wid - 0.28, -len * 0.34, 0.36, 0, M.vent, false);
 
     const turret = new THREE.Group();
-    turret.position.set(0, 0.42, 0);
+    turret.position.set(0, 0.44, 0);
     const barrel = new THREE.Group();
 
     if (type === 'combat_tank') {
-      addCyl(turret, 0.175, 0.235, 0.2, 8, -0.02, 0, 0, houseLightMat);
-      addCyl(turret, 0.09, 0.1, 0.08, 8, -0.06, 0.13, -0.06, darkSteelMat);
-      const b = addCyl(barrel, 0.04, 0.05, 0.56, 8, 0.38, 0, 0, steelMat);
+      addMonolith(turret, 0.46, 0.22, 0.42, 0.74, -0.02, 0, 0, M.unitAccent);
+      addCyl(turret, 0.085, 0.1, 0.08, 8, -0.06, 0.14, -0.06, M.darkSteel);
+      addBox(barrel, 0.14, 0.12, 0.18, 0.18, 0, 0, M.darkSteel);
+      const b = addCyl(barrel, 0.038, 0.052, 0.58, 10, 0.4, 0, 0, M.steel);
       b.rotation.z = Math.PI * 0.5;
+      addBox(barrel, 0.1, 0.09, 0.09, 0.68, 0, 0, M.darkSteel);
     } else if (type === 'siege_tank') {
-      addBox(turret, 0.54, 0.26, 0.48, -0.02, 0.02, 0, houseLightMat);
-      addBox(turret, 0.31, 0.05, 0.32, -0.06, 0.17, 0, houseDarkMat);
-      for (const side of [-1, 1]) addBox(barrel, 0.14, 0.12, 0.12, 0.84, 0.02, side * 0.11, darkSteelMat);
-      const b1 = addCyl(barrel, 0.045, 0.055, 0.8, 8, 0.44, 0.02, -0.11, steelMat);
-      b1.rotation.z = Math.PI * 0.5;
-      const b2 = addCyl(barrel, 0.045, 0.055, 0.8, 8, 0.44, 0.02, 0.11, steelMat);
-      b2.rotation.z = Math.PI * 0.5;
+      addMonolith(turret, 0.58, 0.28, 0.52, 0.78, -0.02, 0.02, 0, M.unitAccent);
+      addBox(turret, 0.3, 0.06, 0.32, -0.08, 0.18, 0, M.vent, false);
+      addBox(barrel, 0.14, 0.16, 0.36, 0.24, 0.02, 0, M.darkSteel);
+      for (const side of [-1, 1]) {
+        const b = addCyl(barrel, 0.044, 0.056, 0.8, 10, 0.48, 0.02, side * 0.11, M.steel);
+        b.rotation.z = Math.PI * 0.5;
+        addBox(barrel, 0.14, 0.11, 0.11, 0.88, 0.02, side * 0.11, M.darkSteel);
+      }
     } else if (type === 'launcher') {
-      addBox(turret, 0.48, 0.24, 0.44, -0.04, 0.04, 0, darkSteelMat);
-      const podMat = getMat(0xc94e22, 0.4, 0.35);
+      addMonolith(turret, 0.5, 0.22, 0.46, 0.84, -0.04, 0.02, 0, M.unitAccent);
       const rack = new THREE.Group();
-      rack.rotation.z = 0.28;
-      addBox(rack, 0.52, 0.18, 0.14, 0.06, 0.14, -0.13, podMat);
-      addBox(rack, 0.52, 0.18, 0.14, 0.06, 0.14, 0.13, podMat);
-      addBox(rack, 0.06, 0.12, 0.1, 0.34, 0.14, -0.13, yellowMat, false);
-      addBox(rack, 0.06, 0.12, 0.1, 0.34, 0.14, 0.13, yellowMat, false);
+      rack.rotation.z = 0.26;
+      for (const pz of [-0.14, 0.14]) {
+        addBox(rack, 0.54, 0.18, 0.16, 0.06, 0.16, pz, M.copper);
+        addBox(rack, 0.46, 0.04, 0.18, 0.06, 0.26, pz, M.darkSteel);
+        addBox(rack, 0.06, 0.11, 0.11, 0.34, 0.16, pz, M.windowAmber, false);
+      }
       barrel.add(rack);
     } else if (type === 'sonic_tank') {
-      addBox(chassis, 0.3, 0.08, 0.08, 0, 0.34, -0.22, cyanGlow, false);
-      addBox(chassis, 0.3, 0.08, 0.08, 0, 0.34, 0.22, cyanGlow, false);
-      addBox(turret, 0.38, 0.22, 0.34, -0.06, 0, 0, darkSteelMat);
+      // Atreides copper & cyan acoustic power coils along hull
+      addPipeH(chassis, 0.42, 0.045, 0, 0.35, -0.22, 'x', M.copper, M.darkSteel);
+      addPipeH(chassis, 0.42, 0.045, 0, 0.35, 0.22, 'x', M.copper, M.darkSteel);
+      addMonolith(turret, 0.42, 0.24, 0.38, 0.78, -0.06, 0, 0, M.unitAccent);
       const dish = new THREE.Mesh(
-        new THREE.SphereGeometry(0.26, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
-        cyanGlow
+        new THREE.SphereGeometry(0.27, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        M.steel
       );
       dish.rotation.z = -Math.PI * 0.5;
       dish.position.set(0.22, 0.04, 0);
       barrel.add(dish);
+      const orb = new THREE.Mesh(new THREE.SphereGeometry(0.095, 10, 8), M.windowCyan);
+      orb.position.set(0.3, 0.04, 0);
+      barrel.add(orb);
     } else if (type === 'deviator') {
-      addBox(chassis, 0.34, 0.09, 0.08, 0, 0.34, -0.22, greenGlow, false);
-      addBox(chassis, 0.34, 0.09, 0.08, 0, 0.34, 0.22, greenGlow, false);
-      addBox(turret, 0.44, 0.22, 0.4, -0.02, 0.02, 0, houseDarkMat);
-      addBox(barrel, 0.5, 0.12, 0.12, 0.14, 0.08, -0.12, greenGlow);
-      addBox(barrel, 0.5, 0.12, 0.12, 0.14, 0.08, 0.12, greenGlow);
+      addPipeH(chassis, 0.44, 0.045, 0, 0.35, -0.22, 'x', greenGlow, M.darkSteel);
+      addPipeH(chassis, 0.44, 0.045, 0, 0.35, 0.22, 'x', greenGlow, M.darkSteel);
+      addMonolith(turret, 0.46, 0.22, 0.42, 0.78, -0.02, 0.02, 0, M.unitAccent);
+      for (const pz of [-0.13, 0.13]) {
+        addBox(barrel, 0.52, 0.12, 0.12, 0.14, 0.08, pz, M.darkSteel);
+        addBox(barrel, 0.42, 0.05, 0.05, 0.18, 0.14, pz, greenGlow, false);
+      }
     }
 
     turret.add(barrel);

@@ -22,7 +22,7 @@ import {
 import { DragBox, FormationPreview } from './render/renderer';
 import { GameRenderer3D } from './render/renderer3d';
 import { createSpriteBank } from './render/sprites';
-import { CampaignProgress, GameState, PlayableHouseId } from './types';
+import { CampaignProgress, DifficultyId, GameState, PlayableHouseId } from './types';
 import { Action, actionIds, cancelTarget, edgeDirection, loadSettings, showOptions, unitActions } from './ui/controls';
 import { GameHud } from './ui/hud';
 import {
@@ -33,6 +33,25 @@ import {
 } from './ui/screens';
 
 const STORAGE_KEY = 'dune2_arrakis_reborn_progress_v1';
+const DIFFICULTY_KEY = 'arrakis.difficulty.v1';
+
+function loadDifficulty(): DifficultyId {
+  try {
+    const raw = localStorage.getItem(DIFFICULTY_KEY);
+    if (raw === 'easy' || raw === 'normal' || raw === 'hard') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'normal';
+}
+
+function saveDifficulty(d: DifficultyId): void {
+  try {
+    localStorage.setItem(DIFFICULTY_KEY, d);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadProgress(): CampaignProgress {
   try {
@@ -68,6 +87,7 @@ class DuneApp {
   private selectedHouse: PlayableHouseId = 'atreides';
   private selectedLevel = 1;
   private unlockAll = false;
+  private difficulty: DifficultyId = loadDifficulty();
   private settings = loadSettings();
   private dialog: HTMLDialogElement | null = null;
   private zoomAnchor: { x: number; y: number } | null = null;
@@ -161,6 +181,7 @@ class DuneApp {
       this.progress,
       this.selectedLevel,
       this.unlockAll,
+      this.difficulty,
       {
         onBack: () => {
           this.sound.play('select');
@@ -176,6 +197,12 @@ class DuneApp {
           this.sound.play('select');
           this.showCampaignMap();
         },
+        onSelectDifficulty: (d) => {
+          this.difficulty = d;
+          saveDifficulty(d);
+          this.sound.play('select');
+          this.showCampaignMap();
+        },
         onLaunchMission: (lvl) => {
           this.selectedLevel = lvl;
           this.sound.play('ready');
@@ -188,7 +215,7 @@ class DuneApp {
   private startMission(house: PlayableHouseId, level: number): void {
     this.stopGameLoop();
     const mission = getMissionForHouse(house, level);
-    const state = createInitialGameState(mission);
+    const state = createInitialGameState(mission, this.difficulty);
     this.state = state;
     this.endModalShown = false;
 

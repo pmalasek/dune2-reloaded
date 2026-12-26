@@ -383,6 +383,41 @@ button {
   letter-spacing: 0.08em;
 }
 
+.difficulty-picker {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 6px 0 6px;
+}
+
+.diff-btn {
+  background: #1d2124;
+  color: var(--text-dim);
+  border: 1px solid var(--panel-border);
+  border-radius: 4px;
+  padding: 7px 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+
+.diff-btn:hover {
+  border-color: var(--amber);
+  color: var(--amber-bright);
+}
+
+.diff-btn.active {
+  background: linear-gradient(180deg, #ffda90, #d99f44);
+  color: #241809;
+  border-color: #ffe8b1;
+}
+
+.diff-desc {
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  line-height: 1.38;
+}
+
 /* ===== MODALS ===== */
 .modal-backdrop {
   position: fixed;

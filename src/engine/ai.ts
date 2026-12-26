@@ -1,23 +1,27 @@
-import { BUILDINGS, UNITS } from '../data/definitions';
+import { BUILDINGS, DIFFICULTIES, UNITS } from '../data/definitions';
 import { BuildingType, GameState, HouseId, UnitType } from '../types';
 import { canPlaceBuilding, placeBuilding, spawnUnit } from './simulation';
 
 export function updateEnemyAI(state: GameState, dt: number): void {
   const econ = state.enemyEcon;
   const mission = state.mission;
+  const diff = DIFFICULTIES[state.difficulty];
 
   const enemyBuildings = state.buildings.filter((b) => b.team === 'enemy');
   const enemyUnits = state.units.filter((u) => u.team === 'enemy');
   if (enemyBuildings.length === 0 && enemyUnits.length === 0) return;
 
-  // Passive trickle for higher missions so AI remains active if harvesters are harassed
-  if (enemyBuildings.some((b) => b.type === 'refinery')) {
-    econ.credits = Math.min(econ.spiceCapacity + 2000, econ.credits + dt * (5 + mission.level * 2.5));
+  // Passive trickle scaled by difficulty (0 on Easy so destroying enemy economy works!)
+  if (diff.aiTrickleMult > 0 && enemyBuildings.some((b) => b.type === 'refinery')) {
+    econ.credits = Math.min(
+      econ.spiceCapacity + 2000,
+      econ.credits + dt * (5 + mission.level * 2.5) * diff.aiTrickleMult
+    );
   }
 
   state.aiState.buildTimer -= dt;
   if (state.aiState.buildTimer <= 0) {
-    state.aiState.buildTimer = Math.max(4.5, 11 - mission.aiAggression * 6);
+    state.aiState.buildTimer = Math.max(4.5, (11 - mission.aiAggression * 6) * diff.aiBuildDelayMult);
     runAiProduction(state);
   }
 
@@ -49,7 +53,10 @@ export function updateEnemyAI(state: GameState, dt: number): void {
   state.aiState.attackTimer -= dt;
   if (state.aiState.attackTimer <= 0) {
     state.aiState.waveCount++;
-    state.aiState.attackTimer = Math.max(22, mission.aiAttackInterval - state.aiState.waveCount * 1.2);
+    state.aiState.attackTimer = Math.max(
+      22,
+      (mission.aiAttackInterval - state.aiState.waveCount * 1.0) * diff.aiAttackIntervalMult
+    );
 
     const combatUnits = enemyUnits.filter(
       (u) => u.type !== 'harvester' && u.type !== 'mcv' && (u.order === 'idle' || u.order === 'guard')
@@ -65,7 +72,7 @@ export function updateEnemyAI(state: GameState, dt: number): void {
         tx = pick.tileX + pick.width / 2;
         ty = pick.tileY + pick.height / 2;
       }
-      const sendCount = Math.ceil(combatUnits.length * (0.55 + mission.aiAggression * 0.35));
+      const sendCount = Math.max(1, Math.ceil(combatUnits.length * diff.aiWaveFraction));
       for (let i = 0; i < sendCount; i++) {
         const u = combatUnits[i];
         u.order = 'attack_move';
@@ -131,8 +138,8 @@ function runAiProduction(state: GameState): void {
     return;
   }
 
-  // 3. Train combat units up to mission cap
-  const unitCap = 5 + mission.level * 2;
+  // 3. Train combat units up to mission cap scaled by difficulty
+  const unitCap = Math.max(3, Math.round((5 + mission.level * 2) * DIFFICULTIES[state.difficulty].aiUnitCapMult));
   if (units.length >= unitCap) return;
 
   const candidates: Array<{ type: UnitType; house: HouseId; producer: { tileX: number; tileY: number; width: number; height: number } }> = [];

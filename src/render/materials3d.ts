@@ -82,6 +82,8 @@ export interface BuildingMaterials {
   houseAccent: THREE.MeshStandardMaterial;
   houseDark: THREE.MeshStandardMaterial;
   houseGlow: THREE.MeshStandardMaterial;
+  unitMain: THREE.MeshStandardMaterial;
+  unitAccent: THREE.MeshStandardMaterial;
 }
 
 let sharedTextures: {
@@ -163,26 +165,26 @@ function ensureSharedTextures() {
     false
   );
 
-  // 2. Weathered Brushed Gunmetal Armor Steel with panel seams & rivets
+  // 2. Neutral-Bright Brushed Armor Steel Detail Map (multiplies cleanly with House/Unit colors!)
   const steelMap = makeCanvasTex(256, (ctx, s) => {
     const rand = seededRand(303);
-    ctx.fillStyle = '#6c737c';
+    ctx.fillStyle = '#dce0e6';
     ctx.fillRect(0, 0, s, s);
-    // Brushed horizontal streaks
-    for (let i = 0; i < 240; i++) {
-      ctx.fillStyle = rand() > 0.5 ? 'rgba(215, 225, 238, 0.08)' : 'rgba(24, 28, 34, 0.1)';
+    // Subtle brushed metallic grain
+    for (let i = 0; i < 220; i++) {
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(255, 255, 255, 0.14)' : 'rgba(60, 68, 78, 0.12)';
       ctx.fillRect(0, rand() * s, s, 1 + rand() * 2);
     }
-    // Panel borders & corner rivets
+    // Crisp panel seams & corner rivets
     for (let y = 0; y < s; y += 64) {
       for (let x = 0; x < s; x += 64) {
-        ctx.strokeStyle = 'rgba(20, 24, 28, 0.55)';
+        ctx.strokeStyle = 'rgba(42, 48, 56, 0.55)';
         ctx.lineWidth = 2;
         ctx.strokeRect(x + 1, y + 1, 62, 62);
-        ctx.strokeStyle = 'rgba(220, 230, 242, 0.2)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
         ctx.lineWidth = 1;
         ctx.strokeRect(x + 3, y + 3, 58, 58);
-        ctx.fillStyle = 'rgba(30, 34, 40, 0.65)';
+        ctx.fillStyle = 'rgba(48, 54, 64, 0.65)';
         for (const [rx, ry] of [
           [7, 7],
           [57, 7],
@@ -195,9 +197,9 @@ function ensureSharedTextures() {
         }
       }
     }
-    // Subtle desert dust wear along seams
-    ctx.fillStyle = 'rgba(182, 146, 98, 0.1)';
-    ctx.fillRect(0, s - 36, s, 36);
+    // Subtle desert dust gradient near lower panel edge
+    ctx.fillStyle = 'rgba(196, 162, 114, 0.12)';
+    ctx.fillRect(0, s - 32, s, 32);
   });
 
   const steelBump = makeCanvasTex(
@@ -345,7 +347,7 @@ export function getBuildingMaterials(house: HouseId): BuildingMaterials {
       metalness: 0.08,
     }),
     steel: new THREE.MeshStandardMaterial({
-      color: 0xadb5bf,
+      color: 0x7c848f,
       map: tex.steelMap,
       bumpMap: tex.steelBump,
       bumpScale: 0.028,
@@ -353,7 +355,7 @@ export function getBuildingMaterials(house: HouseId): BuildingMaterials {
       metalness: 0.62,
     }),
     darkSteel: new THREE.MeshStandardMaterial({
-      color: 0x4b525c,
+      color: 0x3b414a,
       map: tex.steelMap,
       bumpMap: tex.steelBump,
       bumpScale: 0.028,
@@ -430,6 +432,28 @@ export function getBuildingMaterials(house: HouseId): BuildingMaterials {
       roughness: 0.2,
       metalness: 0.2,
     }),
+    unitMain: makeHouseArmor(
+      house === 'atreides'
+        ? '#2d7ae0'
+        : house === 'harkonnen'
+          ? '#d63636'
+          : house === 'ordos'
+            ? '#2ca855'
+            : '#8c44bd',
+      0.42,
+      0.42
+    ),
+    unitAccent: makeHouseArmor(
+      house === 'atreides'
+        ? '#5ea4ff'
+        : house === 'harkonnen'
+          ? '#ff645c'
+          : house === 'ordos'
+            ? '#5ce085'
+            : '#bd78ed',
+      0.36,
+      0.46
+    ),
   };
 
   houseMatSets.set(house, set);

@@ -1,6 +1,7 @@
 export type HouseId = 'atreides' | 'harkonnen' | 'ordos' | 'emperor';
 export type PlayableHouseId = 'atreides' | 'harkonnen' | 'ordos';
 export type Team = 'player' | 'enemy';
+export type DifficultyId = 'easy' | 'normal' | 'hard';
 
 export type TerrainType =
   | 'sand'
@@ -383,6 +384,7 @@ export interface CampaignProgress {
 
 export interface GameState {
   mission: MissionConfig;
+  difficulty: DifficultyId;
   playerHouse: PlayableHouseId;
   mapWidth: number;
   mapHeight: number;

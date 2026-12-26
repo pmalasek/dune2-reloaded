@@ -1,6 +1,6 @@
-import { HOUSES } from '../data/definitions';
+import { DIFFICULTIES, HOUSES } from '../data/definitions';
 import { ARRAKIS_REGIONS, getMissionForHouse } from '../data/missions';
-import { CampaignProgress, GameState, HouseId, PlayableHouseId } from '../types';
+import { CampaignProgress, DifficultyId, GameState, HouseId, PlayableHouseId } from '../types';
 
 export function houseEmblemSvg(house: PlayableHouseId): string {
   const h = HOUSES[house];
@@ -88,10 +88,12 @@ export function renderCampaignMapScreen(
   progress: CampaignProgress,
   selectedLevel: number,
   unlockAll: boolean,
+  difficulty: DifficultyId,
   callbacks: {
     onBack: () => void;
     onSelectLevel: (level: number) => void;
     onToggleUnlockAll: () => void;
+    onSelectDifficulty: (d: DifficultyId) => void;
     onLaunchMission: (level: number) => void;
   }
 ): void {
@@ -210,8 +212,21 @@ export function renderCampaignMapScreen(
             ${mission.unlocksText}
           </div>
 
+          <div class="brief-box difficulty-box">
+            <strong>Obtížnost mise</strong>
+            <div class="difficulty-picker" role="radiogroup" aria-label="Obtížnost mise">
+              ${(['easy', 'normal', 'hard'] as DifficultyId[])
+                .map((d) => {
+                  const cfg = DIFFICULTIES[d];
+                  return `<button type="button" class="diff-btn${difficulty === d ? ' active' : ''}" data-diff="${d}" aria-pressed="${difficulty === d}">${cfg.name}</button>`;
+                })
+                .join('')}
+            </div>
+            <div class="diff-desc">${DIFFICULTIES[difficulty].description}</div>
+          </div>
+
           <button class="btn-primary" id="btn-launch-mission" style="margin-top:auto;padding:12px;">
-            Zahájit misi ${mission.level} →
+            Zahájit misi ${mission.level} (${DIFFICULTIES[difficulty].name}) →
           </button>
         </aside>
       </div>
@@ -220,6 +235,11 @@ export function renderCampaignMapScreen(
 
   container.querySelector('#btn-back-houses')?.addEventListener('click', callbacks.onBack);
   container.querySelector('#btn-toggle-unlock')?.addEventListener('click', callbacks.onToggleUnlockAll);
+  container.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      callbacks.onSelectDifficulty(btn.dataset.diff as DifficultyId);
+    });
+  });
   container.querySelector('#btn-launch-mission')?.addEventListener('click', () => {
     callbacks.onLaunchMission(currentLevel);
   });
@@ -265,6 +285,7 @@ export function renderEndMissionModal(
         }
       </p>
       <div class="stats-list">
+        <span>Obtížnost</span><span class="val">${DIFFICULTIES[state.difficulty].name}</span>
         <span>Doba bitvy</span><span class="val">${mins}:${String(secs).padStart(2, '0')}</span>
         <span>Natěžené koření</span><span class="val">${Math.round(state.stats.spiceHarvested)} kr.</span>
         <span>Zničené nepřátelské jednotky</span><span class="val">${state.stats.unitsDestroyed}</span>

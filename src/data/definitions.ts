@@ -1,6 +1,7 @@
 import {
   BuildingDef,
   BuildingType,
+  DifficultyId,
   HouseDef,
   HouseId,
   UnitDef,
@@ -10,6 +11,70 @@ import {
 } from '../types';
 
 export const TILE_SIZE = 48;
+
+export interface DifficultyConfig {
+  id: DifficultyId;
+  name: string;
+  description: string;
+  playerCreditsMult: number;
+  enemyCreditsMult: number;
+  enemyDamageMult: number;
+  aiBuildDelayMult: number;
+  aiAttackIntervalMult: number;
+  aiInitialGraceSeconds: number;
+  aiUnitCapMult: number;
+  aiTrickleMult: number;
+  aiWaveFraction: number;
+  wormGraceSeconds: number;
+}
+
+export const DIFFICULTIES: Record<DifficultyId, DifficultyConfig> = {
+  easy: {
+    id: 'easy',
+    name: 'Lehká',
+    description: 'Klidnější tempo pro stavbu základny (+35 % kreditů, pomalejší a slabší nepřítel).',
+    playerCreditsMult: 1.35,
+    enemyCreditsMult: 0.65,
+    enemyDamageMult: 0.7,
+    aiBuildDelayMult: 1.8,
+    aiAttackIntervalMult: 1.75,
+    aiInitialGraceSeconds: 55,
+    aiUnitCapMult: 0.55,
+    aiTrickleMult: 0.0,
+    aiWaveFraction: 0.45,
+    wormGraceSeconds: 55,
+  },
+  normal: {
+    id: 'normal',
+    name: 'Normální',
+    description: 'Vyvážená taktická kampaň – férový čas na obranu i protiútok.',
+    playerCreditsMult: 1.0,
+    enemyCreditsMult: 0.9,
+    enemyDamageMult: 0.88,
+    aiBuildDelayMult: 1.2,
+    aiAttackIntervalMult: 1.35,
+    aiInitialGraceSeconds: 25,
+    aiUnitCapMult: 0.85,
+    aiTrickleMult: 0.55,
+    aiWaveFraction: 0.6,
+    wormGraceSeconds: 30,
+  },
+  hard: {
+    id: 'hard',
+    name: 'Těžká',
+    description: 'Nemilosrdný Arrakis – agresivní AI, rychlé vlny a tvrdší boje.',
+    playerCreditsMult: 0.9,
+    enemyCreditsMult: 1.25,
+    enemyDamageMult: 1.1,
+    aiBuildDelayMult: 0.88,
+    aiAttackIntervalMult: 0.9,
+    aiInitialGraceSeconds: 0,
+    aiUnitCapMult: 1.2,
+    aiTrickleMult: 1.2,
+    aiWaveFraction: 0.82,
+    wormGraceSeconds: 15,
+  },
+};
 
 export const HOUSES: Record<HouseId, HouseDef> = {
   atreides: {
