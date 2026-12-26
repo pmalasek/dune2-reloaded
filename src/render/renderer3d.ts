@@ -520,7 +520,8 @@ export class GameRenderer3D {
     for (const u of state.units) {
       alive.add(u.id);
       let m = this.unitMeshes.get(u.id);
-      if (!m) {
+      if (!m || m.house !== u.house) {
+        if (m) this.scene.remove(m.group);
         m = createUnitMesh3D(u.type, u.house);
         this.scene.add(m.group);
         this.unitMeshes.set(u.id, m);
@@ -549,6 +550,10 @@ export class GameRenderer3D {
       }
       m.selectionRing.visible = u.selected;
       m.deviatedRing.visible = u.deviatedTimer > 0;
+      if (u.deviatedTimer > 0) {
+        const pulse = 1 + Math.sin(state.time * 10) * 0.08;
+        m.deviatedRing.scale.setScalar(pulse);
+      }
     }
 
     for (const [id, m] of this.unitMeshes) {
@@ -634,7 +639,14 @@ export class GameRenderer3D {
           geo = new THREE.TorusGeometry(0.36, 0.06, 8, 16, Math.PI * 0.9);
         } else if (p.weapon === 'plasma') {
           geo = new THREE.SphereGeometry(0.14, 8, 8);
-        } else if (p.weapon === 'missile' || p.weapon === 'rocket' || p.weapon === 'turret_rocket' || p.weapon === 'deviator_gas') {
+        } else if (
+          p.weapon === 'missile' ||
+          p.weapon === 'rocket' ||
+          p.weapon === 'quad_rocket' ||
+          p.weapon === 'fremen_rocket' ||
+          p.weapon === 'turret_rocket' ||
+          p.weapon === 'deviator_gas'
+        ) {
           geo = new THREE.CylinderGeometry(0.04, 0.06, 0.34, 6);
           geo.rotateZ(Math.PI * 0.5);
         } else {
@@ -1050,12 +1062,19 @@ export class GameRenderer3D {
         ctx.strokeText(symbol, pos.x - 6, pos.y + 5);
         ctx.fillText(symbol, pos.x - 6, pos.y + 5);
       }
-      if (!u.selected && u.hp >= u.maxHp && u.spiceLoad <= 0) continue;
+      if (!u.selected && u.hp >= u.maxHp && u.spiceLoad <= 0 && u.deviatedTimer <= 0) continue;
       const p = this.worldToScreen(state, mainCanvas, u.x, u.y, 0.92);
       if (p.x < -40 || p.x > w + 40 || p.y < -40 || p.y > h + 40) continue;
       const bw = UNITS[u.type].isInfantry ? 24 : 34;
-      if (u.selected || u.hp < u.maxHp) {
+      if (u.selected || u.hp < u.maxHp || u.deviatedTimer > 0) {
         drawHealthBar(ctx, p.x - bw * 0.5, p.y, bw, 4, u.hp / u.maxHp);
+      }
+      if (u.deviatedTimer > 0) {
+        const ratio = Math.min(1, u.deviatedTimer / (WEAPONS.deviator_gas.deviateDuration ?? 11));
+        ctx.fillStyle = 'rgba(10, 20, 12, 0.85)';
+        ctx.fillRect(p.x - bw * 0.5, p.y + 6, bw, 3.5);
+        ctx.fillStyle = '#5cff7a';
+        ctx.fillRect(p.x - bw * 0.5, p.y + 6, bw * ratio, 3.5);
       }
       if (u.type === 'harvester' && u.spiceLoad > 0) {
         const ratio = u.spiceLoad / (UNITS.harvester.harvesterCapacity ?? 700);

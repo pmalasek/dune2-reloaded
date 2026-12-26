@@ -487,6 +487,8 @@ export class GameRenderer {
       } else if (
         p.weapon === 'missile' ||
         p.weapon === 'rocket' ||
+        p.weapon === 'quad_rocket' ||
+        p.weapon === 'fremen_rocket' ||
         p.weapon === 'turret_rocket' ||
         p.weapon === 'deviator_gas'
       ) {

@@ -48,7 +48,11 @@ export type UnitType =
 
 export type WeaponType =
   | 'rifle'
+  | 'autocannon'
+  | 'raider_cannon'
   | 'rocket'
+  | 'quad_rocket'
+  | 'fremen_rocket'
   | 'cannon'
   | 'heavy_cannon'
   | 'missile'
@@ -87,6 +91,7 @@ export interface WeaponDef {
   damageVs: Record<ArmorClass, number>;
   burst?: number;
   homing?: boolean;
+  inaccuracy?: number; // scatter radius in tiles for unguided artillery
   lineEffect?: boolean; // sonic wave
   deviateDuration?: number; // seconds
   color: string;

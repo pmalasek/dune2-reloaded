@@ -925,7 +925,24 @@ function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void 
           const desired = Math.atan2(bestTarget.y - cy, bestTarget.x - cx);
           b.turretAngle = rotateTowards(b.turretAngle, desired, 6.5 * dt);
           if (b.cooldown <= 0 && Math.abs(normalizeAngle(desired - b.turretAngle)) < 0.35) {
-            fireWeapon(state, def.weapon, b.team, b.house, cx, cy, bestTarget.x, bestTarget.y, bestTarget.id, cb);
+            const bursts = wDef.burst ?? 1;
+            for (let i = 0; i < bursts; i++) {
+              const spread = bursts > 1 ? (i - 0.5) * 0.24 : 0;
+              const perpX = -Math.sin(b.turretAngle) * spread;
+              const perpY = Math.cos(b.turretAngle) * spread;
+              fireWeapon(
+                state,
+                def.weapon,
+                b.team,
+                b.house,
+                cx + perpX,
+                cy + perpY,
+                bestTarget.x + (Math.random() - 0.5) * 0.15,
+                bestTarget.y + (Math.random() - 0.5) * 0.15,
+                bestTarget.id,
+                cb
+              );
+            }
             b.cooldown = wDef.cooldown;
             b.recoil = 1;
           }
@@ -1681,8 +1698,16 @@ function fireWeapon(
   cb?: SimCallbacks
 ): void {
   const wDef = WEAPONS[weapon];
-  const dx = targetX - x;
-  const dy = targetY - y;
+  let tx = targetX;
+  let ty = targetY;
+  if (wDef.inaccuracy) {
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.random() * wDef.inaccuracy;
+    tx += Math.cos(a) * r;
+    ty += Math.sin(a) * r;
+  }
+  const dx = tx - x;
+  const dy = ty - y;
   const dist = Math.hypot(dx, dy) || 0.1;
   const maxAge = wDef.lineEffect
     ? (wDef.range + 0.65) / wDef.projectileSpeed
@@ -1697,8 +1722,8 @@ function fireWeapon(
     y,
     startX: x,
     startY: y,
-    targetX,
-    targetY,
+    targetX: tx,
+    targetY: ty,
     targetEntityId,
     vx: (dx / dist) * wDef.projectileSpeed,
     vy: (dy / dist) * wDef.projectileSpeed,
@@ -1752,7 +1777,15 @@ function updateProjectiles(state: GameState, dt: number, cb?: SimCallbacks): voi
     p.y += p.vy * dt;
 
     // Smoke trail for missiles & plasma
-    if ((p.weapon === 'missile' || p.weapon === 'rocket' || p.weapon === 'turret_rocket' || p.weapon === 'deviator_gas') && Math.random() < dt * 28) {
+    if (
+      (p.weapon === 'missile' ||
+        p.weapon === 'rocket' ||
+        p.weapon === 'quad_rocket' ||
+        p.weapon === 'fremen_rocket' ||
+        p.weapon === 'turret_rocket' ||
+        p.weapon === 'deviator_gas') &&
+      Math.random() < dt * 28
+    ) {
       state.particles.push({
         x: p.x,
         y: p.y,

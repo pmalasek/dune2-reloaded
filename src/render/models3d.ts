@@ -17,6 +17,7 @@ export interface BuildingMesh3D {
 }
 
 export interface UnitMesh3D {
+  house: HouseId;
   group: THREE.Group;
   chassis: THREE.Group;
   turret?: THREE.Group;
@@ -593,6 +594,7 @@ export function createUnitMesh3D(type: UnitType, house: HouseId): UnitMesh3D {
   group.add(deviatedRing);
 
   const result: UnitMesh3D = {
+    house,
     group,
     chassis,
     selectionRing,

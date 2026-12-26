@@ -355,3 +355,16 @@ test('deviating the last remaining enemy harvester triggers victory instead of s
   assert.equal(enemyHarv.team, 'player', 'Enemy harvester should be deviated to player team');
   assert.equal(state.status, 'victory', 'Mission should end in victory once no active enemy units or buildings remain');
 });
+
+test('rebalanced weapons and durability uphold Dune II unit roles', () => {
+  const dps = (w, armor) => (w.damage * (w.burst ?? 1) / w.cooldown) * w.damageVs[armor];
+  const { WEAPONS, UNITS, BUILDINGS } = sim;
+
+  assert(dps(WEAPONS[UNITS.raider.weapon], 'infantry') > dps(WEAPONS[UNITS.trike.weapon], 'infantry'));
+  assert(dps(WEAPONS[UNITS.trike.weapon], 'infantry') > dps(WEAPONS[UNITS.infantry.weapon], 'infantry') * 1.8);
+  assert(dps(WEAPONS[UNITS.quad.weapon], 'heavy') > dps(WEAPONS[UNITS.trooper.weapon], 'heavy') * 1.7);
+  assert(dps(WEAPONS[UNITS.sonic_tank.weapon], 'heavy') > dps(WEAPONS[UNITS.combat_tank.weapon], 'heavy') * 1.2);
+  assert(WEAPONS.turret_rocket.range > WEAPONS.missile.range, 'Rocket turret must outrange Launcher');
+  assert(BUILDINGS.rocket_turret.hp >= 600 && BUILDINGS.conyard.hp >= 1400);
+  assert(WEAPONS.sabotage.damage * WEAPONS.sabotage.damageVs.structure >= BUILDINGS.palace.hp);
+});
