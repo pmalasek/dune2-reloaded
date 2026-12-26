@@ -3,4 +3,4 @@ export { getMissionForHouse } from '../src/data/missions';
 export { cancelTarget, edgeDirection, unitActions } from '../src/ui/controls';
 export { executeCheat } from '../src/engine/cheats';
 export { canBuildBuilding, canPlaceBuilding, checkPlacement, commandTarget, issueMoveOrAttackCommand,
-  cancelSite, canBuildUnit, queueUnit, cancelUnitQueue, queueBuilding, stepSimulation } from '../src/engine/simulation';
+  cancelSite, canBuildUnit, queueUnit, cancelUnitQueue, queueBuilding, placeBuilding, spawnUnit, stepSimulation } from '../src/engine/simulation';

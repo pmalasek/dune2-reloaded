@@ -280,8 +280,8 @@ test('cheat console codes grant credits, reveal map, instant build, god mode, sp
 
 test('unpowered rocket turret is destroyed when HP drops to zero', () => {
   const state = start(6);
-  // Remove all enemy power & non-turret buildings so only a single unpowered rocket turret remains
-  const turret = state.buildings.find((b) => b.team === 'enemy' && b.type === 'rocket_turret');
+  // Place an unpowered enemy rocket turret and remove all other enemy buildings/units
+  const turret = sim.placeBuilding(state, 'rocket_turret', state.aiState.baseCenterX - 5, state.aiState.baseCenterY, 'enemy', state.mission.enemyHouse, true);
   assert(turret);
   state.buildings = state.buildings.filter((b) => b.team === 'player' || b.id === turret.id);
   state.units = state.units.filter((u) => u.team === 'player');
@@ -289,4 +289,69 @@ test('unpowered rocket turret is destroyed when HP drops to zero', () => {
   sim.stepSimulation(state, 0.05);
   assert.equal(state.buildings.some((b) => b.id === turret.id), false);
   assert.equal(state.status, 'victory');
+});
+
+test('symmetric start: enemy begins with zero pre-built turrets and builds over time', () => {
+  for (let lvl = 2; lvl <= 9; lvl++) {
+    const state = start(lvl);
+    const enemyTurrets = state.buildings.filter(
+      (b) => b.team === 'enemy' && (b.type === 'turret' || b.type === 'rocket_turret')
+    );
+    assert.equal(enemyTurrets.length, 0, `Mission ${lvl} should have 0 pre-built enemy turrets`);
+  }
+  // Verify AI queues a construction site instead of placing buildings instantly
+  const m2 = start(2);
+  const startCount = m2.buildings.filter((b) => b.team === 'enemy').length;
+  advance(m2, 11);
+  assert(m2.enemyEcon.buildingQueue.length > 0 || m2.buildings.filter((b) => b.team === 'enemy').length > startCount);
+});
+
+test('multiple harvesters resolve head-on encounters and keep delivering spice without deadlocking', () => {
+  const state = createInitialGameState(getMissionForHouse('ordos', 6));
+  // Keep enemy base alive so the mission stays playing, remove enemy units so harvesters aren't harassed
+  state.units = state.units.filter((u) => u.team === 'player');
+  state.playerEcon.credits = 0;
+  state.playerEcon.spiceCapacity = 10000;
+
+  const ref = state.buildings.find((b) => b.type === 'refinery' && b.team === 'player');
+  assert(ref);
+  const dockX = ref.tileX + 1.5;
+  const dockY = ref.tileY + ref.height + 1.2;
+
+  // Spawn 3 harvesters tightly clustered in a head-on configuration (2 heading out, 1 full returning)
+  const h1 = sim.spawnUnit(state, 'harvester', dockX - 0.3, dockY, 'player', 'ordos');
+  const h2 = sim.spawnUnit(state, 'harvester', dockX + 0.3, dockY, 'player', 'ordos');
+  const h3 = sim.spawnUnit(state, 'harvester', dockX, dockY + 0.9, 'player', 'ordos');
+  h1.order = 'harvest';
+  h2.order = 'harvest';
+  h3.order = 'return_spice';
+  h3.spiceLoad = 700;
+
+  advance(state, 35);
+  assert(state.stats.spiceHarvested >= 1200, `Expected >= 1200 spice harvested, got ${state.stats.spiceHarvested}`);
+  assert(
+    [h1, h2, h3].every((h) => h.stuckTimer < 2.0),
+    `Harvesters should not be stuck: ${[h1, h2, h3].map((h) => h.stuckTimer).join(', ')}`
+  );
+});
+
+test('deviating the last remaining enemy harvester triggers victory instead of softlocking', () => {
+  const state = createInitialGameState(getMissionForHouse('ordos', 6));
+  const ref = state.buildings.find((b) => b.team === 'player' && b.type === 'refinery');
+  assert(ref);
+
+  // Wipe out all enemy buildings and units except one enemy harvester
+  state.buildings = state.buildings.filter((b) => b.team === 'player');
+  state.units = state.units.filter((u) => u.team === 'player');
+
+  const enemyHarv = sim.spawnUnit(state, 'harvester', ref.tileX + 6, ref.tileY + 6, 'enemy', 'harkonnen');
+  const deviator = sim.spawnUnit(state, 'deviator', ref.tileX + 3, ref.tileY + 6, 'player', 'ordos');
+  const startHp = enemyHarv.hp;
+  deviator.order = 'attack';
+  deviator.targetEntityId = enemyHarv.id;
+
+  advance(state, 4);
+  assert(enemyHarv.hp < startHp, 'Deviator gas should also apply its defined damage');
+  assert.equal(enemyHarv.team, 'player', 'Enemy harvester should be deviated to player team');
+  assert.equal(state.status, 'victory', 'Mission should end in victory once no active enemy units or buildings remain');
 });

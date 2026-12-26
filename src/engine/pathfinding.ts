@@ -41,7 +41,8 @@ export function findPath(
   goalX: number,
   goalY: number,
   isInfantry: boolean,
-  ignoreBuildingId?: number | null
+  ignoreBuildingId?: number | null,
+  avoidUnitId?: number | null
 ): Array<{ x: number; y: number }> {
   const w = state.mapWidth;
   const h = state.mapHeight;
@@ -81,6 +82,21 @@ export function findPath(
   }
 
   const total = w * h;
+  // Soft occupancy penalty grid so harvesters and unstuck units route around parked colleagues
+  let unitPenalty: Uint8Array | null = null;
+  if (avoidUnitId != null) {
+    unitPenalty = new Uint8Array(total);
+    for (const other of state.units) {
+      if (other.id === avoidUnitId || other.hp <= 0) continue;
+      const ux = Math.floor(other.x);
+      const uy = Math.floor(other.y);
+      if (ux >= 0 && uy >= 0 && ux < w && uy < h) {
+        const penalty = other.type === 'harvester' ? 6 : 3;
+        const idx = uy * w + ux;
+        if (penalty > unitPenalty[idx]) unitPenalty[idx] = penalty;
+      }
+    }
+  }
   const gScore = new Float32Array(total).fill(Infinity);
   const fScore = new Float32Array(total).fill(Infinity);
   const cameFrom = new Int32Array(total).fill(-1);
@@ -182,7 +198,8 @@ export function findPath(
       if (closed[nIdx]) continue;
 
       const mult = getTerrainSpeedMultiplier(state.tiles[nIdx].terrain, isInfantry);
-      const stepCost = dirs[d][2] / mult;
+      const extraUnitCost = unitPenalty && nIdx !== goalIdx ? unitPenalty[nIdx] : 0;
+      const stepCost = dirs[d][2] / mult + extraUnitCost;
       const tentativeG = gScore[current] + stepCost;
 
       if (tentativeG < gScore[nIdx]) {

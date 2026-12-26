@@ -724,7 +724,12 @@ function approachSite(state: GameState, u: Unit, site: ConstructionSite) {
   for (let y = tileY - 1; y <= tileY + height; y++) {
     for (let x = tileX - 1; x <= tileX + width; x++) {
       if (!isTileWalkable(state, x, y, false)) continue;
-      options.push({ x: x + .5, y: y + .5, distance: Math.hypot(x + .5 - u.x, y + .5 - u.y) });
+      const cx = x + .5;
+      const cy = y + .5;
+      const occupied = state.units.some(
+        (o) => o.id !== u.id && o.hp > 0 && Math.hypot(o.x - cx, o.y - cy) < 0.95
+      );
+      options.push({ x: cx, y: cy, distance: Math.hypot(cx - u.x, cy - u.y) + (occupied ? 2.5 : 0) });
     }
   }
   u.pathRecalcTimer = 1;
@@ -965,8 +970,11 @@ function updateUnits(state: GameState, dt: number, cb?: SimCallbacks): void {
         u.team = u.originalTeam;
         u.house = u.originalHouse;
         u.selected = false;
-        u.order = 'idle';
+        u.order = u.type === 'harvester' ? 'harvest' : 'idle';
         u.targetEntityId = null;
+        u.path = [];
+        u.waypoints = [];
+        u.pathRecalcTimer = 0;
       }
     }
 
@@ -999,6 +1007,113 @@ function updateUnits(state: GameState, dt: number, cb?: SimCallbacks): void {
   }
 }
 
+function distToBuildingEdge(x: number, y: number, b: Building): number {
+  const cx = Math.max(b.tileX, Math.min(b.tileX + b.width, x));
+  const cy = Math.max(b.tileY, Math.min(b.tileY + b.height, y));
+  return Math.hypot(x - cx, y - cy);
+}
+
+function findBestSpiceTile(
+  state: GameState,
+  u: Unit,
+  avoidCurrentTarget: boolean
+): { x: number; y: number } | null {
+  const otherHarvesters = state.units.filter(
+    (o) => o.id !== u.id && o.hp > 0 && o.type === 'harvester'
+  );
+  let bestX = -1;
+  let bestY = -1;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < state.tiles.length; i++) {
+    const t = state.tiles[i];
+    if (t.spice <= 0 || t.buildingId !== null) continue;
+    const tx = t.x + 0.5;
+    const ty = t.y + 0.5;
+    let score = Math.hypot(tx - u.x, ty - u.y);
+    if (t.terrain === 'spice_thick') score -= 0.6;
+    if (avoidCurrentTarget && Math.hypot(tx - u.targetX, ty - u.targetY) < 1.65) {
+      score += 14;
+    }
+
+    for (const other of otherHarvesters) {
+      if (Math.hypot(other.x - tx, other.y - ty) < 1.45) {
+        score += 11;
+      } else if (
+        other.order === 'harvest' &&
+        Math.hypot(other.targetX - tx, other.targetY - ty) < 1.35
+      ) {
+        score += 6.5;
+      }
+    }
+
+    if (score < bestScore) {
+      bestScore = score;
+      bestX = tx;
+      bestY = ty;
+    }
+  }
+
+  return bestX >= 0 ? { x: bestX, y: bestY } : null;
+}
+
+function findBestRefineryDock(
+  state: GameState,
+  u: Unit,
+  refinery: Building,
+  avoidCurrentTarget: boolean
+): { x: number; y: number } {
+  let bestX = refinery.tileX + 1.5;
+  let bestY = Math.min(state.mapHeight - 0.8, refinery.tileY + refinery.height + 0.65);
+  let bestScore = Infinity;
+
+  const minX = Math.max(0, refinery.tileX - 1);
+  const maxX = Math.min(state.mapWidth - 1, refinery.tileX + refinery.width);
+  const minY = Math.max(0, refinery.tileY - 1);
+  const maxY = Math.min(state.mapHeight - 1, refinery.tileY + refinery.height);
+
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      // Skip interior of the refinery itself and diagonal corners
+      const insideX = x >= refinery.tileX && x < refinery.tileX + refinery.width;
+      const insideY = y >= refinery.tileY && y < refinery.tileY + refinery.height;
+      if (insideX && insideY) continue;
+      if (!insideX && !insideY) continue;
+      if (!isTileWalkable(state, x, y, false)) continue;
+
+      const cx = x + 0.5;
+      const cy = y + 0.5;
+      let score = Math.hypot(cx - u.x, cy - u.y);
+      // Slight preference for the bottom docking ramp when free
+      if (y === refinery.tileY + refinery.height) score -= 0.8;
+      if (avoidCurrentTarget && Math.hypot(cx - u.targetX, cy - u.targetY) < 1.2) {
+        score += 8;
+      }
+
+      for (const other of state.units) {
+        if (other.id === u.id || other.hp <= 0) continue;
+        if (Math.hypot(other.x - cx, other.y - cy) < 1.35) {
+          score += 9;
+        } else if (
+          other.type === 'harvester' &&
+          other.order === 'return_spice' &&
+          Math.hypot(other.targetX - cx, other.targetY - cy) < 1.1
+        ) {
+          score += 4.5;
+        }
+      }
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestX = cx;
+        bestY = cy;
+      }
+    }
+  }
+
+  return { x: bestX, y: bestY };
+}
+
 function updateHarvester(state: GameState, u: Unit, dt: number, cb?: SimCallbacks): void {
   const capacity = UNITS.harvester.harvesterCapacity ?? 700;
   const w = state.mapWidth;
@@ -1006,16 +1121,31 @@ function updateHarvester(state: GameState, u: Unit, dt: number, cb?: SimCallback
   const ty = Math.max(0, Math.min(state.mapHeight - 1, Math.floor(u.y)));
   const tile = state.tiles[ty * w + tx];
 
+  if (u.order === 'move') {
+    if (u.path.length === 0) {
+      if (Math.hypot(u.targetX - u.x, u.targetY - u.y) > 0.8 && u.pathRecalcTimer <= 0) {
+        u.path = findPath(state, u.x, u.y, u.targetX, u.targetY, false, null, u.id);
+        u.pathRecalcTimer = 1.0;
+      } else if (tile.spice > 0 && (tile.terrain === 'spice_thin' || tile.terrain === 'spice_thick')) {
+        u.order = 'harvest';
+      }
+    }
+    return;
+  }
+
   if (u.order === 'harvest' || u.order === 'idle') {
     if (u.spiceLoad >= capacity) {
       u.order = 'return_spice';
       u.path = [];
+      u.stuckTimer = 0;
+      u.pathRecalcTimer = 0;
       return;
     }
 
     // Standing on spice? Harvest!
     if (tile.spice > 0 && (tile.terrain === 'spice_thin' || tile.terrain === 'spice_thick')) {
       u.path = [];
+      u.stuckTimer = 0;
       u.harvestTimer += dt;
       const take = Math.min(tile.spice, 52 * dt, capacity - u.spiceLoad);
       tile.spice -= take * 0.45;
@@ -1050,27 +1180,38 @@ function updateHarvester(state: GameState, u: Unit, dt: number, cb?: SimCallback
       return;
     }
 
-    // Find nearest spice tile if no path
+    // If our chosen spice tile is already occupied right in front of us or we are stuck, pick another tile!
+    const targetOccupied =
+      u.path.length > 0 &&
+      Math.hypot(u.targetX - u.x, u.targetY - u.y) < 2.6 &&
+      state.units.some(
+        (o) =>
+          o.id !== u.id &&
+          o.hp > 0 &&
+          o.type === 'harvester' &&
+          Math.hypot(o.x - u.targetX, o.y - u.targetY) < 0.95
+      );
+
+    if (u.stuckTimer > 3.2 && u.spiceLoad >= 120) {
+      u.order = 'return_spice';
+      u.path = [];
+      u.stuckTimer = 0;
+      u.pathRecalcTimer = 0;
+      return;
+    }
+
+    if ((targetOccupied || u.stuckTimer > 1.0) && u.pathRecalcTimer <= 0) {
+      u.path = [];
+    }
+
+    // Find best unoccupied spice tile if no path
     if (u.path.length === 0 && u.pathRecalcTimer <= 0) {
-      let bestX = -1;
-      let bestY = -1;
-      let bestDist = Infinity;
-      for (let i = 0; i < state.tiles.length; i++) {
-        const t = state.tiles[i];
-        if (t.spice > 0 && t.buildingId === null) {
-          const d = Math.hypot(t.x + 0.5 - u.x, t.y + 0.5 - u.y);
-          if (d < bestDist) {
-            bestDist = d;
-            bestX = t.x + 0.5;
-            bestY = t.y + 0.5;
-          }
-        }
-      }
-      if (bestX >= 0) {
-        u.targetX = bestX;
-        u.targetY = bestY;
-        u.path = findPath(state, u.x, u.y, bestX, bestY, false);
-        u.pathRecalcTimer = 1.2;
+      const best = findBestSpiceTile(state, u, u.stuckTimer > 0.9 || targetOccupied);
+      if (best) {
+        u.targetX = best.x;
+        u.targetY = best.y;
+        u.path = findPath(state, u.x, u.y, best.x, best.y, false, null, u.id);
+        u.pathRecalcTimer = 1.0;
       } else if (u.spiceLoad > 0) {
         u.order = 'return_spice';
       }
@@ -1082,19 +1223,23 @@ function updateHarvester(state: GameState, u: Unit, dt: number, cb?: SimCallback
       return;
     }
     let nearest = refineries[0];
-    let bestD = Infinity;
+    let bestScore = Infinity;
     for (const r of refineries) {
-      const d = Math.hypot(r.tileX + 1.5 - u.x, r.tileY + r.height + 0.5 - u.y);
-      if (d < bestD) {
-        bestD = d;
+      let score = distToBuildingEdge(u.x, u.y, r);
+      for (const other of state.units) {
+        if (other.id !== u.id && other.team === u.team && other.type === 'harvester' && other.order === 'return_spice') {
+          if (distToBuildingEdge(other.x, other.y, r) < 2.5) score += 3.5;
+        }
+      }
+      if (score < bestScore) {
+        bestScore = score;
         nearest = r;
       }
     }
-    const dockX = nearest.tileX + 1.5;
-    const dockY = Math.min(state.mapHeight - 0.8, nearest.tileY + nearest.height + 0.65);
 
-    if (Math.hypot(u.x - dockX, u.y - dockY) < 1.35) {
+    if (distToBuildingEdge(u.x, u.y, nearest) <= 1.25) {
       u.path = [];
+      u.stuckTimer = 0;
       const econ = u.team === 'player' ? state.playerEcon : state.enemyEcon;
       const unload = Math.min(u.spiceLoad, 240 * dt);
       u.spiceLoad -= unload;
@@ -1111,12 +1256,25 @@ function updateHarvester(state: GameState, u: Unit, dt: number, cb?: SimCallback
       if (u.spiceLoad <= 1) {
         u.spiceLoad = 0;
         u.order = 'harvest';
+        u.pathRecalcTimer = 0;
       }
-    } else if (u.path.length === 0 && u.pathRecalcTimer <= 0) {
-      u.targetX = dockX;
-      u.targetY = dockY;
-      u.path = findPath(state, u.x, u.y, dockX, dockY, false);
-      u.pathRecalcTimer = 1.2;
+    } else {
+      const dockOccupied =
+        u.path.length > 0 &&
+        Math.hypot(u.targetX - u.x, u.targetY - u.y) < 2.4 &&
+        state.units.some(
+          (o) => o.id !== u.id && o.hp > 0 && Math.hypot(o.x - u.targetX, o.y - u.targetY) < 0.95
+        );
+      if ((dockOccupied || u.stuckTimer > 1.0) && u.pathRecalcTimer <= 0) {
+        u.path = [];
+      }
+      if (u.path.length === 0 && u.pathRecalcTimer <= 0) {
+        const dock = findBestRefineryDock(state, u, nearest, u.stuckTimer > 0.9 || dockOccupied);
+        u.targetX = dock.x;
+        u.targetY = dock.y;
+        u.path = findPath(state, u.x, u.y, dock.x, dock.y, false, null, u.id);
+        u.pathRecalcTimer = 1.0;
+      }
     }
   }
 }
@@ -1328,7 +1486,12 @@ function moveUnit(state: GameState, u: Unit, dt: number): void {
     const dx = wp.x - u.x;
     const dy = wp.y - u.y;
     const dist = Math.hypot(dx, dy);
-    if (dist < 0.28) {
+    const popDist = u.path.length > 1 ? 0.42 : 0.28;
+    const crowdedIntermediate =
+      u.path.length > 1 &&
+      dist < 0.88 &&
+      state.units.some((o) => o.id !== u.id && o.hp > 0 && Math.hypot(o.x - wp.x, o.y - wp.y) < 0.68);
+    if (dist < popDist || crowdedIntermediate) {
       u.path.shift();
     } else {
       const tile = state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)];
@@ -1345,23 +1508,85 @@ function moveUnit(state: GameState, u: Unit, dt: number): void {
     }
   }
 
-  // Soft separation from neighboring units so armies form crisp formations
+  const desiredSpeed = Math.hypot(desiredVx, desiredVy);
+  const vxDir = desiredSpeed > 0.05 ? desiredVx / desiredSpeed : 0;
+  const vyDir = desiredSpeed > 0.05 ? desiredVy / desiredSpeed : 0;
+  const isActivelyHarvesting = u.type === 'harvester' && u.order === 'harvest' && u.path.length === 0;
+
+  // Soft separation + right-hand tangential passing so units/harvesters never deadlock head-on
   let sepX = 0;
   let sepY = 0;
   for (const other of state.units) {
-    if (other.id === u.id) continue;
-    const dx = u.x - other.x;
-    const dy = u.y - other.y;
+    if (other.id === u.id || other.hp <= 0) continue;
+    let dx = u.x - other.x;
+    let dy = u.y - other.y;
     const minDist = def.radius + UNITS[other.type].radius + 0.08;
+    const extraLookahead = u.type === 'harvester' || u.stuckTimer > 0.35 ? 0.65 : 0.2;
+    const avoidDist = desiredSpeed > 0.15 ? minDist + extraLookahead : minDist;
     const d2 = dx * dx + dy * dy;
-    if (d2 > 0.0001 && d2 < minDist * minDist) {
-      const d = Math.sqrt(d2);
+    if (d2 >= avoidDist * avoidDist) continue;
+
+    let d: number;
+    if (d2 < 0.0001) {
+      const a = ((u.id * 2.399963) % (Math.PI * 2));
+      dx = Math.cos(a) * 0.05;
+      dy = Math.sin(a) * 0.05;
+      d = 0.05;
+    } else {
+      d = Math.sqrt(d2);
+    }
+
+    // Radial separation when overlapping personal space
+    if (d < minDist) {
       const push = (minDist - d) / minDist;
-      sepX += (dx / d) * push * 2.4;
-      sepY += (dy / d) * push * 2.4;
+      let sepWeight = 2.1;
+      if (isActivelyHarvesting) {
+        sepWeight = 0.3;
+      } else if (u.team === other.team && (u.stuckTimer > 1.1 || other.stuckTimer > 1.1)) {
+        sepWeight = 0.35;
+      }
+      sepX += (dx / d) * push * sepWeight;
+      sepY += (dy / d) * push * sepWeight;
+    }
+
+    // Right-hand tangential passing when another unit ahead is stationary, opposing, or jamming us
+    if (desiredSpeed > 0.15) {
+      const toX = -dx / d;
+      const toY = -dy / d;
+      const aheadDot = toX * vxDir + toY * vyDir;
+      const otherSpd = Math.hypot(other.vx, other.vy);
+      const sameHeading = otherSpd > 0.45 && (other.vx * vxDir + other.vy * vyDir) / otherSpd > 0.55;
+      const shouldPass =
+        aheadDot > 0.15 &&
+        (!sameHeading || d < minDist * 1.05 || u.stuckTimer > 0.35);
+      if (shouldPass) {
+        const prox = (avoidDist - d) / avoidDist;
+        let tanX = -toY;
+        let tanY = toX;
+        // If right-hand sidestep is blocked by building/mountain, steer left instead
+        const probeX = Math.floor(u.x + tanX * 0.75);
+        const probeY = Math.floor(u.y + tanY * 0.75);
+        if (!isTileWalkable(state, probeX, probeY, !!def.isInfantry)) {
+          tanX = toY;
+          tanY = -toX;
+        }
+        const boost = u.stuckTimer > 0.7 ? 1.45 : u.type === 'harvester' ? 1.0 : 0.75;
+        const steer = prox * (0.4 + aheadDot) * def.speed * boost;
+        sepX += tanX * steer;
+        sepY += tanY * steer;
+      }
     }
   }
 
+  const sepMag = Math.hypot(sepX, sepY);
+  const maxSep = def.speed * 1.45;
+  if (sepMag > maxSep) {
+    sepX = (sepX / sepMag) * maxSep;
+    sepY = (sepY / sepMag) * maxSep;
+  }
+
+  const prevX = u.x;
+  const prevY = u.y;
   const nextX = Math.max(0.5, Math.min(state.mapWidth - 0.5, u.x + (desiredVx + sepX) * dt));
   const nextY = Math.max(0.5, Math.min(state.mapHeight - 0.5, u.y + (desiredVy + sepY) * dt));
 
@@ -1385,6 +1610,27 @@ function moveUnit(state: GameState, u: Unit, dt: number): void {
     } else if (tyTile && tyTile.buildingId === null && (def.isInfantry || tyTile.terrain !== 'mountain')) {
       u.y = nextY;
     }
+  }
+
+  // Stuck detection & automatic unit-aware repath recovery
+  const actualMove = Math.hypot(u.x - prevX, u.y - prevY);
+  if (desiredSpeed > 0.35 && actualMove < desiredSpeed * dt * 0.32) {
+    u.stuckTimer = Math.min(6, u.stuckTimer + dt);
+  } else {
+    u.stuckTimer = Math.max(0, u.stuckTimer - dt * 1.8);
+  }
+  u.lastPosX = u.x;
+  u.lastPosY = u.y;
+
+  if (
+    u.type !== 'harvester' &&
+    u.order !== 'build' &&
+    u.stuckTimer > 1.4 &&
+    u.path.length > 0 &&
+    u.pathRecalcTimer <= 0
+  ) {
+    u.path = findPath(state, u.x, u.y, u.targetX, u.targetY, !!def.isInfantry, null, u.id);
+    u.pathRecalcTimer = 1.2;
   }
 
   // Tank tracks & sand dust particles when moving on sand
@@ -1580,11 +1826,16 @@ function detonateProjectile(state: GameState, p: Projectile, cb?: SimCallbacks):
     for (const u of state.units) {
       if (u.team === p.team || u.hp <= 0 || UNITS[u.type].isInfantry) continue;
       if (Math.hypot(u.x - p.x, u.y - p.y) <= radius + 0.4) {
+        applyDamageToUnit(state, u, wDef.damage * wDef.damageVs[UNITS[u.type].armor], p.team);
+        if (u.hp <= 0) continue;
         u.team = p.team;
         u.house = p.house;
         u.deviatedTimer = wDef.deviateDuration;
         u.targetEntityId = null;
-        u.order = 'idle';
+        u.path = [];
+        u.waypoints = [];
+        u.pathRecalcTimer = 0;
+        u.order = u.type === 'harvester' ? 'harvest' : 'idle';
         if (p.team === 'player') {
           pushAlert(state, `Jednotka ${UNITS[u.type].name} převedena na naši stranu!`, 'success', u.x, u.y);
         }
@@ -1951,7 +2202,7 @@ function checkWinLoss(state: GameState, cb?: SimCallbacks): void {
   }
 
   const enemyBuildings = state.buildings.filter((b) => b.team === 'enemy');
-  const enemyUnits = state.units.filter((u) => u.originalTeam === 'enemy');
+  const enemyUnits = state.units.filter((u) => u.team === 'enemy' && u.originalTeam === 'enemy');
   if (enemyBuildings.length === 0 && enemyUnits.length === 0) {
     state.status = 'victory';
     cb?.onSound?.('ready');

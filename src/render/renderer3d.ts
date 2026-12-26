@@ -787,12 +787,21 @@ export class GameRenderer3D {
     let footprint = 0;
     let beam = 0;
     const activeSites = new Set<number>();
-    for (const site of state.playerEcon.buildingQueue) {
+    const allSites: Array<{ site: typeof state.playerEcon.buildingQueue[number]; team: 'player' | 'enemy' }> = [
+      ...state.playerEcon.buildingQueue.map((site) => ({ site, team: 'player' as const })),
+      ...state.enemyEcon.buildingQueue.map((site) => ({ site, team: 'enemy' as const })),
+    ];
+    for (const { site, team } of allSites) {
+      if (team === 'enemy') {
+        const tile = state.tiles[site.tileY * state.mapWidth + site.tileX];
+        if (!tile || !tile.explored) continue;
+      }
       activeSites.add(site.id);
       const { width, height, isSlab } = BUILDINGS[site.type];
       const cx = site.tileX + width / 2, cz = site.tileY + height / 2;
       const base = this.getHeightAt(cx, cz) + .06;
-      const color = state.selectedSiteId === site.id ? 0x7affae : 0xffbd54;
+      const color =
+        team === 'enemy' ? 0xff6b4a : state.selectedSiteId === site.id ? 0x7affae : 0xffbd54;
       const frame = (x: number, y: number, z: number, w: number, h: number, d: number, tint: number) => {
         const part = this.overlayMesh(this.scaffolding, beam++, () => new THREE.BoxGeometry());
         part.rotation.x = 0;
@@ -807,7 +816,8 @@ export class GameRenderer3D {
       } else {
         let preview = this.siteMeshes.get(site.id);
         if (!preview) {
-          preview = createBuildingMesh3D(site.type, state.playerHouse).group;
+          const siteHouse = team === 'player' ? state.playerHouse : state.mission.enemyHouse;
+          preview = createBuildingMesh3D(site.type, siteHouse).group;
           this.scene.add(preview);
           this.siteMeshes.set(site.id, preview);
         }
