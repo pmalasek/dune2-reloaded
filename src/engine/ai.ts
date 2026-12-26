@@ -1,6 +1,14 @@
 import { BUILDINGS, DIFFICULTIES, UNITS } from '../data/definitions';
-import { BuildingType, ConstructionSite, GameState, HouseId, UnitType } from '../types';
+import { Building, BuildingType, ConstructionSite, GameState, HouseId, UnitType } from '../types';
+import { isTileWalkable } from './pathfinding';
 import { canPlaceBuilding, placeBuilding, spawnUnit } from './simulation';
+
+const PRODUCER_TYPES = new Set<BuildingType>([
+  'barracks',
+  'light_factory',
+  'heavy_factory',
+  'refinery',
+]);
 
 export function updateEnemyAI(state: GameState, dt: number): void {
   const econ = state.enemyEcon;
@@ -35,11 +43,17 @@ export function updateEnemyAI(state: GameState, dt: number): void {
     }
   }
 
-  // Defend base if player units come near enemy buildings
+  // Defend base if player units threaten any enemy building or base center
   const baseX = state.aiState.baseCenterX;
   const baseY = state.aiState.baseCenterY;
   const intruder = state.units.find(
-    (u) => u.team === 'player' && Math.hypot(u.x - baseX, u.y - baseY) < 12
+    (u) =>
+      u.team === 'player' &&
+      u.hp > 0 &&
+      (Math.hypot(u.x - baseX, u.y - baseY) < 13 ||
+        enemyBuildings.some(
+          (b) => Math.hypot(u.x - (b.tileX + b.width * 0.5), u.y - (b.tileY + b.height * 0.5)) < 9.5
+        ))
   );
   if (intruder) {
     for (const u of enemyUnits) {
@@ -132,7 +146,7 @@ function runAiProduction(state: GameState): void {
   const hasType = (t: BuildingType) =>
     buildings.some((b) => b.type === t) || econ.buildingQueue.some((q) => q.type === t);
 
-  // 1. Queue 1 building at a time with real build time (respecting tech prerequisites!)
+  // 1. Queue 1 building at a time with real build time, clear streets, and anti-enclosure checks
   if (conyard && econ.buildingQueue.length === 0 && econ.credits >= 200) {
     const turretCount = buildings.filter((b) => b.type === 'turret' || b.type === 'rocket_turret').length;
     const maxTurrets =
@@ -195,17 +209,13 @@ function runAiProduction(state: GameState): void {
   const desiredHarvesters = mission.level >= 6 ? 2 : 1;
   const harvProducer = heavyFactory ?? refinery;
   if (harvProducer && refinery && harvesters < desiredHarvesters && econ.credits >= UNITS.harvester.cost) {
-    econ.credits -= UNITS.harvester.cost;
-    const h = spawnUnit(
-      state,
-      'harvester',
-      harvProducer.tileX + 1.5,
-      harvProducer.tileY + harvProducer.height + 0.8,
-      'enemy',
-      harvProducer.house
-    );
-    h.order = 'harvest';
-    return;
+    const pt = findOpenSpawnPoint(state, harvProducer);
+    if (pt) {
+      econ.credits -= UNITS.harvester.cost;
+      const h = spawnUnit(state, 'harvester', pt.x, pt.y, 'enemy', harvProducer.house);
+      h.order = 'harvest';
+      return;
+    }
   }
 
   // 3. Train combat units up to mission cap scaled by difficulty
@@ -215,7 +225,7 @@ function runAiProduction(state: GameState): void {
   const candidates: Array<{
     type: UnitType;
     house: HouseId;
-    producer: { tileX: number; tileY: number; width: number; height: number };
+    producer: Building;
   }> = [];
   const barracks = buildings.find((b) => b.type === 'barracks');
   const lightFactory = buildings.find((b) => b.type === 'light_factory');
@@ -249,14 +259,217 @@ function runAiProduction(state: GameState): void {
   const pick = candidates[Math.floor(Math.random() * candidates.length)];
   const def = UNITS[pick.type];
   if (econ.credits >= def.cost) {
+    const pt = findOpenSpawnPoint(state, pick.producer);
+    if (!pt) return;
     econ.credits -= def.cost;
-    const sx = pick.producer.tileX + pick.producer.width * 0.5 + (Math.random() - 0.5);
-    const sy = pick.producer.tileY + pick.producer.height + 0.8;
-    const u = spawnUnit(state, pick.type, sx, sy, 'enemy', pick.house);
-    u.order = 'guard';
-    u.targetX = sx + (Math.random() - 0.5) * 4;
-    u.targetY = sy + (Math.random() - 0.5) * 4;
+    const u = spawnUnit(state, pick.type, pt.x, pt.y, 'enemy', pick.house);
+    // Rally newly produced units out to an open staging area in front of the base so exits never clog
+    const rally = getEnemyRallyPoint(state);
+    u.order = 'attack_move';
+    u.targetX = rally.x + (Math.random() - 0.5) * 3.5;
+    u.targetY = rally.y + (Math.random() - 0.5) * 3.5;
   }
+}
+
+function isPassableWithCandidate(
+  state: GameState,
+  x: number,
+  y: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number
+): boolean {
+  if (x < 0 || y < 0 || x >= state.mapWidth || y >= state.mapHeight) return false;
+  if (bw > 0 && x >= bx && x < bx + bw && y >= by && y < by + bh) return false;
+  return isTileWalkable(state, x, y, false);
+}
+
+/**
+ * 4-directional (no diagonal squeezing) bounded BFS verifying that a tile has
+ * a full vehicle-width corridor out to open desert/perimeter outside the enemy base.
+ */
+function canReachOpenGround(
+  state: GameState,
+  startX: number,
+  startY: number,
+  bx = -1,
+  by = -1,
+  bw = 0,
+  bh = 0
+): boolean {
+  const w = state.mapWidth;
+  const h = state.mapHeight;
+  if (!isPassableWithCandidate(state, startX, startY, bx, by, bw, bh)) return false;
+
+  const baseX = state.aiState.baseCenterX;
+  const baseY = state.aiState.baseCenterY;
+  const visited = new Uint8Array(w * h);
+  const queue: number[] = [startY * w + startX];
+  visited[startY * w + startX] = 1;
+
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+
+  let head = 0;
+  let expanded = 0;
+  while (head < queue.length && expanded < 340) {
+    const idx = queue[head++];
+    expanded++;
+    const cx = idx % w;
+    const cy = (idx - cx) / w;
+    const tile = state.tiles[idx];
+    // Reached open sand/spice away from the base core or far perimeter -> clearly not trapped!
+    const distFromBase = Math.hypot(cx + 0.5 - baseX, cy + 0.5 - baseY);
+    if (distFromBase >= 11.5) return true;
+    if (
+      distFromBase >= 6.5 &&
+      (tile.terrain === 'sand' || tile.terrain === 'dunes' || tile.terrain === 'spice_thin' || tile.terrain === 'spice_thick')
+    ) {
+      return true;
+    }
+
+    for (let d = 0; d < 4; d++) {
+      const nx = cx + dirs[d][0];
+      const ny = cy + dirs[d][1];
+      if (!isPassableWithCandidate(state, nx, ny, bx, by, bw, bh)) continue;
+      const nIdx = ny * w + nx;
+      if (visited[nIdx]) continue;
+      visited[nIdx] = 1;
+      queue.push(nIdx);
+    }
+  }
+  return false;
+}
+
+function buildingHasOpenExit(
+  state: GameState,
+  tileX: number,
+  tileY: number,
+  width: number,
+  height: number,
+  bx: number,
+  by: number,
+  bw: number,
+  bh: number
+): boolean {
+  for (let y = tileY - 1; y <= tileY + height; y++) {
+    for (let x = tileX - 1; x <= tileX + width; x++) {
+      const insideX = x >= tileX && x < tileX + width;
+      const insideY = y >= tileY && y < tileY + height;
+      if (insideX && insideY) continue;
+      if (!insideX && !insideY) continue;
+      if (canReachOpenGround(state, x, y, bx, by, bw, bh)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Ensures placing a building at (tx, ty) will NEVER enclose any existing enemy factory/refinery,
+ * never seal off the new building itself, and never trap any enemy unit inside a courtyard!
+ */
+function preservesBaseAccess(
+  state: GameState,
+  type: BuildingType,
+  tx: number,
+  ty: number
+): boolean {
+  const def = BUILDINGS[type];
+  const bw = def.width;
+  const bh = def.height;
+
+  // If this building produces units or receives harvesters, it must have an open exit itself
+  if (PRODUCER_TYPES.has(type)) {
+    if (!buildingHasOpenExit(state, tx, ty, bw, bh, tx, ty, bw, bh)) return false;
+  }
+
+  // Every existing enemy producer/refinery must keep an open path out of the base
+  for (const b of state.buildings) {
+    if (b.team !== 'enemy') continue;
+    if (!PRODUCER_TYPES.has(b.type) && b.type !== 'conyard') continue;
+    if (!buildingHasOpenExit(state, b.tileX, b.tileY, b.width, b.height, tx, ty, bw, bh)) {
+      return false;
+    }
+  }
+
+  // Every existing enemy unit must still be able to drive out of the base
+  for (const u of state.units) {
+    if (u.team !== 'enemy' || u.hp <= 0) continue;
+    const ux = Math.max(0, Math.min(state.mapWidth - 1, Math.floor(u.x)));
+    const uy = Math.max(0, Math.min(state.mapHeight - 1, Math.floor(u.y)));
+    if (!canReachOpenGround(state, ux, uy, tx, ty, bw, bh)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function findOpenSpawnPoint(state: GameState, producer: Building): { x: number; y: number } | null {
+  const toPlayerX = state.playerBaseX - (producer.tileX + producer.width * 0.5);
+  const toPlayerY = state.playerBaseY - (producer.tileY + producer.height * 0.5);
+  const len = Math.hypot(toPlayerX, toPlayerY) || 1;
+  const dirX = toPlayerX / len;
+  const dirY = toPlayerY / len;
+
+  let best: { x: number; y: number } | null = null;
+  let bestScore = Infinity;
+
+  for (let y = producer.tileY - 1; y <= producer.tileY + producer.height; y++) {
+    for (let x = producer.tileX - 1; x <= producer.tileX + producer.width; x++) {
+      const insideX = x >= producer.tileX && x < producer.tileX + producer.width;
+      const insideY = y >= producer.tileY && y < producer.tileY + producer.height;
+      if (insideX && insideY) continue;
+      if (!insideX && !insideY) continue;
+      if (!canReachOpenGround(state, x, y)) continue;
+
+      const cx = x + 0.5;
+      const cy = y + 0.5;
+      let score = 0;
+      // Prefer bottom exit ramp and player-facing side
+      if (y === producer.tileY + producer.height) score -= 1.2;
+      const ox = cx - (producer.tileX + producer.width * 0.5);
+      const oy = cy - (producer.tileY + producer.height * 0.5);
+      score -= (ox * dirX + oy * dirY) * 0.6;
+      // Avoid crowding existing units
+      for (const u of state.units) {
+        if (u.hp > 0 && Math.hypot(u.x - cx, u.y - cy) < 1.15) score += 6;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = { x: cx, y: cy };
+      }
+    }
+  }
+
+  return best;
+}
+
+function getEnemyRallyPoint(state: GameState): { x: number; y: number } {
+  const bx = state.aiState.baseCenterX;
+  const by = state.aiState.baseCenterY;
+  const dx = state.playerBaseX - bx;
+  const dy = state.playerBaseY - by;
+  const dist = Math.hypot(dx, dy) || 1;
+  const ux = dx / dist;
+  const uy = dy / dist;
+
+  for (const offset of [8, 10, 6, 12]) {
+    const rx = Math.max(2, Math.min(state.mapWidth - 3, Math.floor(bx + ux * offset)));
+    const ry = Math.max(2, Math.min(state.mapHeight - 3, Math.floor(by + uy * offset)));
+    if (isTileWalkable(state, rx, ry, false)) {
+      return { x: rx + 0.5, y: ry + 0.5 };
+    }
+  }
+  return {
+    x: Math.max(2, Math.min(state.mapWidth - 3, bx + ux * 7)),
+    y: Math.max(2, Math.min(state.mapHeight - 3, by + uy * 7)),
+  };
 }
 
 function findAiBuildingSpot(
@@ -265,17 +478,100 @@ function findAiBuildingSpot(
   cx: number,
   cy: number
 ): { x: number; y: number } | null {
-  for (let r = 2; r <= 9; r++) {
-    for (let dy = -r; dy <= r; dy++) {
-      for (let dx = -r; dx <= r; dx++) {
-        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
-        const tx = cx + dx;
-        const ty = cy + dy;
-        if (canPlaceBuilding(state, type, tx, ty, 'enemy')) {
-          return { x: tx, y: ty };
+  const def = BUILDINGS[type];
+  const isTurret = type === 'turret' || type === 'rocket_turret';
+  const enemyBuildings = state.buildings.filter((b) => b.team === 'enemy');
+
+  // Direction from enemy base toward player base (for smart perimeter turret placement)
+  const pdx = state.playerBaseX - state.aiState.baseCenterX;
+  const pdy = state.playerBaseY - state.aiState.baseCenterY;
+  const plen = Math.hypot(pdx, pdy) || 1;
+  const pDirX = pdx / plen;
+  const pDirY = pdy / plen;
+
+  // Nearest spice tile for Refinery preference
+  let spiceX = state.aiState.baseCenterX;
+  let spiceY = state.aiState.baseCenterY;
+  if (type === 'refinery') {
+    let bestSpiceD = Infinity;
+    for (let i = 0; i < state.tiles.length; i += 2) {
+      const t = state.tiles[i];
+      if (t.spice > 0) {
+        const d = Math.hypot(t.x - cx, t.y - cy);
+        if (d < bestSpiceD) {
+          bestSpiceD = d;
+          spiceX = t.x;
+          spiceY = t.y;
         }
       }
     }
   }
-  return null;
+
+  let bestSpot: { x: number; y: number } | null = null;
+  let bestScore = Infinity;
+
+  const minX = Math.max(1, cx - 10);
+  const maxX = Math.min(state.mapWidth - def.width - 1, cx + 10);
+  const minY = Math.max(1, cy - 10);
+  const maxY = Math.min(state.mapHeight - def.height - 1, cy + 10);
+
+  for (let ty = minY; ty <= maxY; ty++) {
+    for (let tx = minX; tx <= maxX; tx++) {
+      if (!canPlaceBuilding(state, type, tx, ty, 'enemy')) continue;
+
+      // Count immediate adjacent building tiles (we strongly prefer 1-tile walkable streets!)
+      let adjacentOccupied = 0;
+      for (let ay = Math.max(0, ty - 1); ay <= Math.min(state.mapHeight - 1, ty + def.height); ay++) {
+        for (let ax = Math.max(0, tx - 1); ax <= Math.min(state.mapWidth - 1, tx + def.width); ax++) {
+          if (ax >= tx && ax < tx + def.width && ay >= ty && ay < ty + def.height) continue;
+          const tile = state.tiles[ay * state.mapWidth + ax];
+          if (tile.buildingId !== null) adjacentOccupied++;
+        }
+      }
+
+      // Strongly penalize blocking the front exit row directly below any producer/refinery
+      let blocksFrontDoor = false;
+      for (const b of enemyBuildings) {
+        if (!PRODUCER_TYPES.has(b.type)) continue;
+        const doorY = b.tileY + b.height;
+        if (ty <= doorY && ty + def.height > doorY && tx < b.tileX + b.width && tx + def.width > b.tileX) {
+          blocksFrontDoor = true;
+          break;
+        }
+      }
+
+      const midX = tx + def.width * 0.5;
+      const midY = ty + def.height * 0.5;
+      const distFromConyard = Math.hypot(midX - (cx + 1), midY - (cy + 1));
+
+      let score = adjacentOccupied * 7.5 + (blocksFrontDoor ? 28 : 0);
+
+      if (isTurret) {
+        // Place turrets on the outer perimeter facing the player, spaced apart so vehicles pass between them!
+        const ox = midX - state.aiState.baseCenterX;
+        const oy = midY - state.aiState.baseCenterY;
+        const facingDot = ox * pDirX + oy * pDirY;
+        score += Math.abs(distFromConyard - 5.8) * 1.4 - facingDot * 1.6;
+        for (const b of enemyBuildings) {
+          if (b.type === 'turret' || b.type === 'rocket_turret') {
+            const td = Math.hypot(midX - (b.tileX + 0.5), midY - (b.tileY + 0.5));
+            if (td < 2.6) score += 14;
+          }
+        }
+      } else if (type === 'refinery') {
+        score += distFromConyard * 0.55 + Math.hypot(midX - spiceX, midY - spiceY) * 0.35;
+      } else {
+        score += distFromConyard * 0.7;
+      }
+
+      // Only run the BFS anti-enclosure check if this spot can beat our best score so far!
+      if (score >= bestScore) continue;
+      if (!preservesBaseAccess(state, type, tx, ty)) continue;
+
+      bestScore = score;
+      bestSpot = { x: tx, y: ty };
+    }
+  }
+
+  return bestSpot;
 }

@@ -6,7 +6,9 @@ import { createArrakisEnvironment } from './materials3d';
 import {
   BuildingMesh3D,
   createBuildingMesh3D,
+  createSandwormMesh3D,
   createUnitMesh3D,
+  SandwormMesh3D,
   UnitMesh3D,
 } from './models3d';
 import { DragBox, FormationPreview } from './renderer';
@@ -50,7 +52,7 @@ export class GameRenderer3D {
   private siteMeshes = new Map<number, THREE.Group>();
   private unitMeshes = new Map<number, UnitMesh3D>();
   private envTexture: THREE.Texture | null = null;
-  private wormMeshes = new Map<number, THREE.Group>();
+  private wormMeshes = new Map<number, SandwormMesh3D>();
   private projectileMeshes = new Map<number, THREE.Mesh>();
   private particlePool: THREE.Mesh[] = [];
   private decalMeshes: THREE.Mesh[] = [];
@@ -296,7 +298,7 @@ export class GameRenderer3D {
     this.siteMeshes.clear();
     for (const m of this.unitMeshes.values()) this.scene.remove(m.group);
     this.unitMeshes.clear();
-    for (const m of this.wormMeshes.values()) this.scene.remove(m);
+    for (const m of this.wormMeshes.values()) this.scene.remove(m.group);
     this.wormMeshes.clear();
     for (const m of this.projectileMeshes.values()) this.scene.remove(m);
     this.projectileMeshes.clear();
@@ -568,60 +570,111 @@ export class GameRenderer3D {
     const alive = new Set<number>();
     for (const w of state.worms) {
       alive.add(w.id);
-      let g = this.wormMeshes.get(w.id);
-      if (!g) {
-        g = new THREE.Group();
-        const bodyMat = new THREE.MeshStandardMaterial({ color: 0x8c6236, roughness: 0.85 });
-        for (let i = 0; i < 7; i++) {
-          const r = 0.42 * (1 - i * 0.08);
-          const seg = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), bodyMat);
-          seg.castShadow = true;
-          g.add(seg);
-        }
-        // Erupting 3D toothed Shai-Hulud Maw!
-        const maw = new THREE.Group();
-        const cyl = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.55, 0.72, 1.8, 14, 1, true),
-          new THREE.MeshStandardMaterial({ color: 0x6e4a24, roughness: 0.9, side: THREE.DoubleSide })
-        );
-        maw.add(cyl);
-        const mouthRing = new THREE.Mesh(
-          new THREE.TorusGeometry(0.52, 0.09, 8, 16),
-          new THREE.MeshStandardMaterial({ color: 0xf7e7c6, roughness: 0.3 })
-        );
-        mouthRing.rotation.x = Math.PI * 0.5;
-        mouthRing.position.y = 0.88;
-        maw.add(mouthRing);
-        maw.visible = false;
-        g.add(maw);
-
-        this.scene.add(g);
-        this.wormMeshes.set(w.id, g);
+      let wm = this.wormMeshes.get(w.id);
+      if (!wm) {
+        wm = createSandwormMesh3D();
+        this.scene.add(wm.group);
+        this.wormMeshes.set(w.id, wm);
       }
 
       const tile = state.tiles[Math.floor(w.y) * state.mapWidth + Math.floor(w.x)];
       const visible = !!tile && tile.visible && !(w.state === 'retreating' && w.emergeProgress <= 0.05);
-      g.visible = visible;
+      wm.group.visible = visible;
       if (!visible) continue;
 
-      for (let i = 0; i < 7 && i < w.segments.length; i++) {
-        const segMesh = g.children[i];
-        const seg = w.segments[i];
-        const gy = this.getHeightAt(seg.x, seg.y);
-        segMesh.position.set(seg.x, gy + Math.sin(state.time * 6 - i) * 0.08, seg.y);
+      const emerging = w.state === 'emerging' || w.emergeProgress > 0.06;
+      const fleeing = w.state === 'fleeing';
+      const hunting = w.state === 'hunting';
+      const waveFreq = fleeing ? 13 : hunting ? 8.5 : 5.5;
+
+      // Interpolate 12 smooth articulated armored body segments along the worm's spine points
+      const pts = w.segments;
+      const nPts = pts.length;
+      const nSegs = wm.segments.length;
+      const submergeFactor = emerging ? Math.max(0, 1 - w.emergeProgress * 1.6) : 1;
+
+      for (let i = 0; i < nSegs; i++) {
+        const segGroup = wm.segments[i];
+        const frac = (i / Math.max(1, nSegs - 1)) * Math.max(0, nPts - 1);
+        const idx0 = Math.min(nPts - 1, Math.floor(frac));
+        const idx1 = Math.min(nPts - 1, idx0 + 1);
+        const localT = frac - idx0;
+        const p0 = pts[idx0];
+        const p1 = pts[idx1];
+        const sx = p0.x + (p1.x - p0.x) * localT;
+        const sy = p0.y + (p1.y - p0.y) * localT;
+
+        // Tangent heading along the worm spine (points toward head)
+        let yaw = w.angle;
+        if (i === 0 && nPts > 1) {
+          yaw = Math.atan2(pts[0].y - pts[1].y, pts[0].x - pts[1].x);
+        } else if (idx0 > 0) {
+          const prev = pts[idx0 - 1];
+          yaw = Math.atan2(prev.y - sy, prev.x - sx);
+        }
+
+        // Serpentine vertical undulation & lateral thrashing through the sand!
+        const gy = this.getHeightAt(sx, sy);
+        const breachWave = Math.sin(state.time * waveFreq - i * 0.72);
+        const lateralWiggle = Math.cos(state.time * waveFreq * 0.75 - i * 0.65) * (fleeing ? 0.16 : 0.08);
+        const px = sx - Math.sin(yaw) * lateralWiggle;
+        const py = sy + Math.cos(yaw) * lateralWiggle;
+        const depthOffset = fleeing ? -0.14 : hunting ? 0.1 : -0.02;
+        const archY = gy + depthOffset + breachWave * (hunting ? 0.22 : 0.14) - (1 - submergeFactor) * 0.55;
+
+        segGroup.visible = submergeFactor > 0.08;
+        segGroup.position.set(px, archY, py);
+        segGroup.rotation.set(0, -yaw, Math.cos(state.time * waveFreq - i * 0.72) * 0.24);
       }
-      const maw = g.children[7];
-      const emerging = w.state === 'emerging' || w.emergeProgress > 0.1;
-      maw.visible = emerging;
+
+      // Sand plowing wake around the breaching head
+      const headGy = this.getHeightAt(w.x, w.y);
+      wm.sandWake.visible = !emerging && w.state !== 'retreating';
+      if (wm.sandWake.visible) {
+        wm.sandWake.position.set(w.x, headGy, w.y);
+        wm.sandWake.rotation.y = -w.angle;
+        const wakePulse = 0.92 + Math.sin(state.time * 12) * 0.12;
+        wm.sandWake.scale.setScalar(hunting ? wakePulse * 1.15 : wakePulse * 0.85);
+      }
+
+      // Erupting Abyssal Crater & Lunging Tri-Lobed Toothed Shai-Hulud Maw!
+      wm.craterGroup.visible = emerging;
+      wm.mawGroup.visible = emerging;
       if (emerging) {
-        const gy = this.getHeightAt(w.x, w.y);
-        maw.position.set(w.x, gy - 0.6 + w.emergeProgress * 1.4, w.y);
+        const p = Math.max(0, Math.min(1, w.emergeProgress));
+        const lungeCurve = Math.sin(Math.min(1, p * 1.05) * Math.PI * 0.72);
+        const shudder = Math.sin(state.time * 38) * 0.04;
+
+        wm.craterGroup.position.set(w.x, headGy, w.y);
+        wm.craterGroup.scale.setScalar(0.35 + p * 0.85);
+        wm.craterGroup.rotation.y = state.time * 0.4;
+
+        wm.mawGroup.position.set(
+          w.x + shudder,
+          headGy - 1.05 + lungeCurve * 1.35,
+          w.y - shudder
+        );
+        // Lean aggressively forward along strike direction instead of standing like a chimney!
+        wm.mawGroup.rotation.order = 'YXZ';
+        wm.mawGroup.rotation.y = -w.angle + Math.sin(state.time * 6) * 0.15;
+        wm.mawGroup.rotation.z = -0.34 * lungeCurve;
+        wm.mawGroup.rotation.x = Math.cos(state.time * 14) * 0.05;
+
+        // 3 Jaw lobes splay WIDE OPEN on ascent, then SNAP VIOLENTLY SHUT onto the prey!
+        const jawOpen =
+          p < 0.62
+            ? -0.45 * Math.sin((p / 0.62) * Math.PI * 0.5)
+            : -0.45 + ((p - 0.62) / 0.38) * 0.78;
+        for (const hinge of wm.jawLobes) {
+          hinge.rotation.z = jawOpen;
+        }
+        wm.innerTeethRing.rotation.y = state.time * 2.2;
       }
     }
 
-    for (const [id, g] of this.wormMeshes) {
+    for (const [id, wm] of this.wormMeshes) {
       if (!alive.has(id)) {
-        this.scene.remove(g);
+        this.scene.remove(wm.group);
         this.wormMeshes.delete(id);
       }
     }

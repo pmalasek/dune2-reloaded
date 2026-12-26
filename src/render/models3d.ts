@@ -29,6 +29,16 @@ export interface UnitMesh3D {
   deviatedRing: THREE.Mesh;
 }
 
+export interface SandwormMesh3D {
+  group: THREE.Group;
+  segments: THREE.Group[];
+  sandWake: THREE.Group;
+  craterGroup: THREE.Group;
+  mawGroup: THREE.Group;
+  jawLobes: THREE.Group[];
+  innerTeethRing: THREE.Group;
+}
+
 const matCache = new Map<string, THREE.MeshStandardMaterial>();
 
 function getMat(
@@ -867,4 +877,293 @@ export function createUnitMesh3D(type: UnitType, house: HouseId): UnitMesh3D {
   }
 
   return result;
+}
+
+let cachedWormSkinMat: THREE.MeshStandardMaterial | null = null;
+
+function getWormSkinMaterial(): THREE.MeshStandardMaterial {
+  if (cachedWormSkinMat) return cachedWormSkinMat;
+  if (typeof document !== 'undefined') {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      // Ribbed organic chitinous desert worm hide with deep annular crevices
+      ctx.fillStyle = '#755132';
+      ctx.fillRect(0, 0, 128, 128);
+      for (let y = 0; y < 128; y += 16) {
+        const g = ctx.createLinearGradient(0, y, 0, y + 16);
+        g.addColorStop(0, '#301d0f');
+        g.addColorStop(0.22, '#69472a');
+        g.addColorStop(0.55, '#8c6540');
+        g.addColorStop(0.85, '#593b21');
+        g.addColorStop(1, '#2a180b');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, y, 128, 16);
+      }
+      // Dusty sand crust & scale grain
+      for (let i = 0; i < 650; i++) {
+        const x = (i * 53) % 128;
+        const y = (i * 97) % 128;
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(218,182,126,0.22)' : 'rgba(28,16,8,0.28)';
+        ctx.fillRect(x, y, 2 + (i % 3), 2);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(2, 2);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      cachedWormSkinMat = new THREE.MeshStandardMaterial({
+        map: tex,
+        bumpMap: tex,
+        bumpScale: 0.09,
+        roughness: 0.92,
+        metalness: 0.05,
+      });
+      return cachedWormSkinMat;
+    }
+  }
+  cachedWormSkinMat = getMat(0x785332, 0.92, 0.05);
+  return cachedWormSkinMat;
+}
+
+/**
+ * Terrifying Villeneuve-inspired 3D Shai-Hulud Sandworm:
+ * - 12 articulated armored ringed body segments undulating through the dunes
+ * - Plowing sand wake around the breaching head
+ * - Wide funnel-shaped sand abyss crater & tri-lobed flared maw lined with concentric crysknife fangs
+ */
+export function createSandwormMesh3D(): SandwormMesh3D {
+  const group = new THREE.Group();
+  const skinMat = getWormSkinMaterial();
+  const ridgeMat = getMat(0x4a2f1a, 0.86, 0.08);
+  const darkPlateMat = getMat(0x2e1c0e, 0.9, 0.06);
+  const gulletMat = new THREE.MeshStandardMaterial({
+    color: 0x140604,
+    emissive: 0x3b0c04,
+    emissiveIntensity: 0.85,
+    roughness: 0.95,
+    side: THREE.DoubleSide,
+  });
+  const toothMat = getMat(0xf4ead2, 0.25, 0.1, 0x362814, 0.22);
+  const sandCrustMat = getMat(0xc79b5e, 0.96, 0.02);
+  const sandDarkMat = getMat(0x9c723e, 0.96, 0.02);
+
+  // 1. 12 Articulated Ribbed Armored Body Segments
+  const segments: THREE.Group[] = [];
+  const segCount = 12;
+  for (let i = 0; i < segCount; i++) {
+    const segGroup = new THREE.Group();
+    const t = i / (segCount - 1);
+    // Swollen muscular forebody tapering down to a sinuous tail
+    const profile = Math.sin(Math.pow(1 - t, 0.72) * Math.PI * 0.78 + 0.16);
+    const r = Math.max(0.16, 0.56 * profile);
+    const len = i === 0 ? 0.58 : 0.44;
+
+    const body = new THREE.Mesh(
+      new THREE.CylinderGeometry(r * 0.92, r * 1.04, len, 12),
+      skinMat
+    );
+    body.rotation.z = Math.PI * 0.5;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    segGroup.add(body);
+
+    // Armored chitinous annular ridge collar
+    const collar = new THREE.Mesh(
+      new THREE.TorusGeometry(r * 0.96, r * 0.14, 6, 12),
+      i % 2 === 0 ? ridgeMat : darkPlateMat
+    );
+    collar.rotation.y = Math.PI * 0.5;
+    collar.position.x = len * 0.22;
+    collar.castShadow = true;
+    segGroup.add(collar);
+
+    // Jagged dorsal armor crest along the spine
+    if (i < segCount - 2) {
+      const crest = new THREE.Mesh(
+        new THREE.ConeGeometry(r * 0.28, r * 0.52, 5),
+        ridgeMat
+      );
+      crest.position.set(0, r * 0.92, 0);
+      crest.rotation.z = -0.35;
+      segGroup.add(crest);
+    }
+
+    // Surfacing head segment: recessed dark front mouth + forward ivory fangs
+    if (i === 0) {
+      const brow = new THREE.Mesh(
+        new THREE.TorusGeometry(r * 0.88, r * 0.18, 7, 14),
+        ridgeMat
+      );
+      brow.rotation.y = Math.PI * 0.5;
+      brow.position.x = len * 0.5;
+      segGroup.add(brow);
+
+      const frontPit = new THREE.Mesh(new THREE.CircleGeometry(r * 0.82, 12), gulletMat);
+      frontPit.rotation.y = Math.PI * 0.5;
+      frontPit.position.x = len * 0.48;
+      segGroup.add(frontPit);
+
+      for (let f = 0; f < 10; f++) {
+        const a = (f / 10) * Math.PI * 2;
+        const fang = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.28, 5), toothMat);
+        fang.position.set(len * 0.54, Math.sin(a) * r * 0.72, Math.cos(a) * r * 0.72);
+        // Point forward and slightly inward toward the mouth center
+        fang.rotation.z = -Math.PI * 0.5;
+        fang.lookAt(len * 0.82, Math.sin(a) * r * 0.15, Math.cos(a) * r * 0.15);
+        fang.rotateX(Math.PI * 0.5);
+        segGroup.add(fang);
+      }
+    }
+
+    group.add(segGroup);
+    segments.push(segGroup);
+  }
+
+  // 2. Churned Sand Wake plowing around the breaching head
+  const sandWake = new THREE.Group();
+  for (let i = 0; i < 8; i++) {
+    const a = -1.1 + (i / 7) * 2.2;
+    const mound = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.24 + (i % 3) * 0.08, 0),
+      i % 2 === 0 ? sandCrustMat : sandDarkMat
+    );
+    mound.position.set(Math.cos(a) * 0.72, 0.04, Math.sin(a) * 0.82);
+    mound.scale.set(1.3, 0.55, 1.1);
+    sandWake.add(mound);
+  }
+  group.add(sandWake);
+
+  // 3. Erupting Sand Abyssal Crater (sits right on the desert floor under prey)
+  const craterGroup = new THREE.Group();
+  const abyssPit = new THREE.Mesh(new THREE.CircleGeometry(1.18, 20), gulletMat);
+  abyssPit.rotation.x = -Math.PI * 0.5;
+  abyssPit.position.y = 0.06;
+  craterGroup.add(abyssPit);
+
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    const dist = 1.15 + (i % 3) * 0.14;
+    const mound = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.32 + (i % 2) * 0.14, 0),
+      i % 2 === 0 ? sandCrustMat : sandDarkMat
+    );
+    mound.position.set(Math.cos(a) * dist, 0.14 + (i % 3) * 0.05, Math.sin(a) * dist);
+    mound.scale.set(1.25, 0.65, 1.15);
+    mound.rotation.set(i * 0.5, a, i * 0.3);
+    craterGroup.add(mound);
+  }
+  craterGroup.visible = false;
+  group.add(craterGroup);
+
+  // 4. Colossal Flared Tri-Lobed Shai-Hulud Maw (NOT a straight chimney!)
+  const mawGroup = new THREE.Group();
+
+  // Organic bell/funnel outer throat profile using LatheGeometry
+  const bellPoints: THREE.Vector2[] = [
+    new THREE.Vector2(0.46, 0.0),
+    new THREE.Vector2(0.58, 0.35),
+    new THREE.Vector2(0.72, 0.75),
+    new THREE.Vector2(0.92, 1.12),
+    new THREE.Vector2(1.06, 1.38),
+  ];
+  const outerFunnel = new THREE.Mesh(new THREE.LatheGeometry(bellPoints, 18), skinMat);
+  outerFunnel.castShadow = true;
+  mawGroup.add(outerFunnel);
+
+  // Pitch-black recessed inner gullet lining
+  const innerPoints: THREE.Vector2[] = [
+    new THREE.Vector2(0.42, 0.05),
+    new THREE.Vector2(0.54, 0.45),
+    new THREE.Vector2(0.72, 0.9),
+    new THREE.Vector2(0.96, 1.34),
+  ];
+  const innerFunnel = new THREE.Mesh(new THREE.LatheGeometry(innerPoints, 18), gulletMat);
+  mawGroup.add(innerFunnel);
+
+  // Armored muscular neck rings wrapping the flared throat
+  for (const [ry, rr] of [
+    [0.32, 0.6],
+    [0.68, 0.75],
+    [1.04, 0.94],
+  ]) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(rr, 0.1, 7, 18), ridgeMat);
+    ring.rotation.x = Math.PI * 0.5;
+    ring.position.y = ry;
+    mawGroup.add(ring);
+  }
+
+  // Deep inner concentric ring of razor-sharp inward-pointing baleen fangs
+  const innerTeethRing = new THREE.Group();
+  innerTeethRing.position.y = 0.92;
+  for (let i = 0; i < 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
+    const fang = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.44, 5), toothMat);
+    fang.position.set(Math.cos(a) * 0.76, 0.05, Math.sin(a) * 0.76);
+    fang.lookAt(0, -0.25, 0);
+    fang.rotateX(Math.PI * 0.5);
+    innerTeethRing.add(fang);
+  }
+  mawGroup.add(innerTeethRing);
+
+  // 3 Colossal Hinged Tri-Lobed Jaw Petals (splay open wide, then SNAP shut on prey!)
+  const jawLobes: THREE.Group[] = [];
+  for (let l = 0; l < 3; l++) {
+    const baseAngle = (l / 3) * Math.PI * 2;
+    const lobePivot = new THREE.Group();
+    lobePivot.rotation.y = baseAngle;
+    lobePivot.position.set(0, 1.28, 0);
+
+    // Pivot sits at rim radius ~0.95 along local +X so rotating Z opens/closes the jaw!
+    const hinge = new THREE.Group();
+    hinge.position.set(0.92, 0, 0);
+
+    // Thick arched armored jaw petal
+    const petal = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42, 0.58, 0.52, 8, 1, false, -0.85, 1.7),
+      l % 2 === 0 ? ridgeMat : skinMat
+    );
+    petal.rotation.z = -0.35;
+    petal.position.set(0.06, 0.2, 0);
+    petal.castShadow = true;
+    hinge.add(petal);
+
+    // Outer lip armor plate
+    const lip = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.48, 0.92), darkPlateMat);
+    lip.position.set(0.14, 0.22, 0);
+    lip.rotation.z = -0.38;
+    lip.castShadow = true;
+    hinge.add(lip);
+
+    // 6 Long Curved Crysknife Fangs lining the inside of each jaw lobe!
+    for (let f = 0; f < 6; f++) {
+      const fz = (f - 2.5) * 0.16;
+      const fangLen = 0.48 + (1 - Math.abs(f - 2.5) / 3) * 0.22;
+      const fang = new THREE.Mesh(new THREE.ConeGeometry(0.06, fangLen, 5), toothMat);
+      fang.position.set(-0.04, 0.24, fz);
+      // Point sharply inward & slightly downward into the black abyss
+      fang.rotation.z = Math.PI * 0.62;
+      fang.rotation.y = fz * 0.35;
+      hinge.add(fang);
+    }
+
+    lobePivot.add(hinge);
+    mawGroup.add(lobePivot);
+    jawLobes.push(hinge);
+  }
+
+  mawGroup.visible = false;
+  group.add(mawGroup);
+
+  return {
+    group,
+    segments,
+    sandWake,
+    craterGroup,
+    mawGroup,
+    jawLobes,
+    innerTeethRing,
+  };
 }

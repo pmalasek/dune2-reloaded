@@ -1,6 +1,7 @@
 export { createInitialGameState } from '../src/engine/mapgen';
 export { getMissionForHouse } from '../src/data/missions';
 export { BUILDINGS, UNITS, WEAPONS } from '../src/data/definitions';
+export { findPath } from '../src/engine/pathfinding';
 export { cancelTarget, edgeDirection, unitActions } from '../src/ui/controls';
 export { executeCheat, feedCheatSecret } from '../src/engine/cheats';
 export {

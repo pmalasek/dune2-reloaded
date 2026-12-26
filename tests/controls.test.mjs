@@ -503,3 +503,27 @@ test('all armed units attack sandworms, wounded worm flees, and killing it spawn
   }
   assert(spiceTiles >= 5, `Expected a spice patch (>= 5 tiles) where worm died, got ${spiceTiles}`);
 });
+
+test('AI builds spaced base with open corridors and never traps its own units', () => {
+  const state = createInitialGameState(getMissionForHouse('atreides', 6), 'hard');
+  state.enemyEcon.credits = 12000;
+  // Advance 140s so AI builds a full base (windtraps, refinery, factories, turrets) and trains units
+  advance(state, 140);
+
+  const enemyBuildings = state.buildings.filter((b) => b.team === 'enemy');
+  const enemyUnits = state.units.filter((u) => u.team === 'enemy' && u.hp > 0);
+  assert(enemyBuildings.length >= 6, `Expected AI to build >= 6 buildings, got ${enemyBuildings.length}`);
+  assert(enemyUnits.length >= 3, `Expected AI to train >= 3 units, got ${enemyUnits.length}`);
+
+  // Verify every enemy unit has an unobstructed path toward the middle of the map (never walled in!)
+  const midX = state.mapWidth * 0.5;
+  const midY = state.mapHeight * 0.5;
+  for (const u of enemyUnits) {
+    const path = sim.findPath(state, u.x, u.y, midX, midY, false);
+    const end = path[path.length - 1];
+    assert(
+      end && Math.hypot(end.x - midX, end.y - midY) < 4.5,
+      `Enemy ${u.type} at (${u.x.toFixed(1)}, ${u.y.toFixed(1)}) is trapped inside its base!`
+    );
+  }
+});
