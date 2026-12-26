@@ -2,6 +2,19 @@ import { HOUSES, UNITS } from '../data/definitions';
 import { GameState, UnitType } from '../types';
 import { pushAlert, SimCallbacks, spawnUnit, updateFogOfWar } from './simulation';
 
+export const CHEAT_SECRET = 'cheater';
+
+export function feedCheatSecret(buffer: string, key: string): { buffer: string; unlocked: boolean } {
+  if (key.length !== 1 || !/^[a-z]$/i.test(key)) {
+    return { buffer, unlocked: false };
+  }
+  const next = (buffer + key.toLowerCase()).slice(-16);
+  if (next.endsWith(CHEAT_SECRET)) {
+    return { buffer: '', unlocked: true };
+  }
+  return { buffer: next, unlocked: false };
+}
+
 export interface CheatDef {
   id: string;
   code: string;

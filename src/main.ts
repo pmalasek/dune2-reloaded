@@ -1,9 +1,17 @@
 import './style.css';
 import { SoundEngine } from './audio/sound';
-import { BUILDINGS, UNITS } from './data/definitions';
+import { BUILDINGS, DIFFICULTIES, HOUSES, UNITS } from './data/definitions';
 import { getMissionForHouse } from './data/missions';
-import { CHEAT_DEFS, executeCheat } from './engine/cheats';
+import { CHEAT_DEFS, executeCheat, feedCheatSecret } from './engine/cheats';
 import { createInitialGameState } from './engine/mapgen';
+import {
+  deleteSaveSlot,
+  hasAnySave,
+  listSaveSlots,
+  loadGameFromSlot,
+  saveGameToSlot,
+  SaveSlotId,
+} from './engine/saveload';
 import {
   buildersForOrder,
   siteAt,
@@ -133,6 +141,16 @@ class DuneApp {
   private lastGroupTapTime = 0;
   private harvesterCycleIndex = 0;
   private endModalShown = false;
+  private cheatBuffer = '';
+  private cheatBufferTime = 0;
+  private cheatCamSnapshot: {
+    x: number;
+    y: number;
+    yaw: number;
+    targetYaw: number;
+    pitch: number;
+    targetPitch: number;
+  } | null = null;
   private cleanupListeners: Array<() => void> = [];
 
   constructor(root: HTMLElement) {
@@ -160,18 +178,26 @@ class DuneApp {
     this.lastGroupTapKey = '';
     this.lastClickUnitType = null;
     this.harvesterCycleIndex = 0;
+    this.cheatBuffer = '';
+    this.cheatCamSnapshot = null;
   }
 
   private showTitle(): void {
     this.stopGameLoop();
     this.sound.stopMusic();
-    renderTitleScreen(this.root, this.progress, (house) => {
-      this.selectedHouse = house;
-      const done = this.progress.completedLevels[house]?.length ?? 0;
-      this.selectedLevel = Math.min(9, done + 1);
-      this.sound.play('select');
-      this.showCampaignMap();
-    });
+    renderTitleScreen(
+      this.root,
+      this.progress,
+      (house) => {
+        this.selectedHouse = house;
+        const done = this.progress.completedLevels[house]?.length ?? 0;
+        this.selectedLevel = Math.min(9, done + 1);
+        this.sound.play('select');
+        this.showCampaignMap();
+      },
+      () => this.openSaveLoadModal('load'),
+      hasAnySave()
+    );
   }
 
   private showCampaignMap(): void {
@@ -209,16 +235,35 @@ class DuneApp {
           this.sound.play('ready');
           this.startMission(this.selectedHouse, lvl);
         },
+        onOpenLoad: () => {
+          this.sound.play('select');
+          this.openSaveLoadModal('load');
+        },
       }
     );
   }
 
   private startMission(house: PlayableHouseId, level: number): void {
-    this.stopGameLoop();
     const mission = getMissionForHouse(house, level);
     const state = createInitialGameState(mission, this.difficulty);
+    this.launchGameState(state, false);
+  }
+
+  private launchGameState(state: GameState, isLoaded: boolean): void {
+    this.stopGameLoop();
+    this.selectedHouse = state.playerHouse;
+    this.selectedLevel = state.mission.level;
+    this.difficulty = state.difficulty;
     this.state = state;
     this.endModalShown = false;
+
+    if (isLoaded) {
+      pushAlert(
+        state,
+        `Hra načtena: Mise ${state.mission.level} (${state.mission.regionName}).`,
+        'success'
+      );
+    }
 
     const simCallbacks: SimCallbacks = {
       onSound: (s) => this.sound.play(s),
@@ -299,10 +344,10 @@ class DuneApp {
   }
 
   private modal(title: string, contents: string): HTMLDialogElement {
-    const state = this.state!;
-    const paused = state.paused;
+    const state = this.state;
+    const paused = state?.paused ?? false;
     this.clearInput();
-    state.paused = true;
+    if (state) state.paused = true;
     const dialog = document.createElement('dialog');
     this.dialog = dialog;
     dialog.className = 'modal-card';
@@ -312,7 +357,7 @@ class DuneApp {
       dialog.remove();
       if (this.dialog !== dialog) return;
       this.dialog = null;
-      state.paused = paused;
+      if (state) state.paused = paused;
     });
     dialog.onclick = e => {
       const r = dialog.getBoundingClientRect();
@@ -337,11 +382,13 @@ class DuneApp {
     const dialog = this.modal('Menu mise', `<p>${this.state!.mission.objectiveText}</p>
       <div class="menu-buttons">
         <button id="resume" autofocus>Zpět do hry</button>
+        <button id="btn-save-game">Uložit hru</button>
+        <button id="btn-load-game">Načíst hru</button>
         <button id="btn-help">Ovládání a nastavení</button>
-        <button id="btn-cheats">Cheaty (Enter)</button>
         <button id="btn-mute"></button><button id="btn-music"></button>
         <button id="btn-exit-map">Odejít na mapu</button>
       </div>`);
+    dialog.dataset.menu = 'pause';
     const button = (id: string) => dialog.querySelector<HTMLButtonElement>('#' + id)!;
     const soundLabels = () => {
       button('btn-mute').textContent = this.sound.isMuted() ? 'Zapnout zvuk' : 'Ztlumit zvuk';
@@ -355,10 +402,183 @@ class DuneApp {
       dialog.addEventListener('close', fn, { once: true });
       dialog.close();
     };
+    button('btn-save-game').onclick = () => next(() => this.openSaveLoadModal('save'));
+    button('btn-load-game').onclick = () => next(() => this.openSaveLoadModal('load'));
     button('btn-help').onclick = () => next(() => this.openHelp());
-    button('btn-cheats').onclick = () => next(() => this.openCheats());
     button('btn-exit-map').onclick = () => next(() => this.confirm('Odejít na mapu?',
-      'Rozehraná bitva se neuloží. Dokončené mise zůstanou zachované.', 'Odejít', () => this.showCampaignMap()));
+      'Neuložený postup v bitvě se ztratí. Dokončené mise zůstanou zachované.', 'Odejít', () => this.showCampaignMap()));
+  }
+
+  private openSaveLoadModal(mode: 'save' | 'load') {
+    const inGame = Boolean(this.state);
+    const effectiveMode: 'save' | 'load' = inGame ? mode : 'load';
+    const title = effectiveMode === 'save' ? 'Uložit hru' : 'Načíst hru';
+    const dialog = this.modal(
+      title,
+      `<p style="margin:0 0 10px;color:var(--text-dim);font-size:0.86rem;">${
+        effectiveMode === 'save'
+          ? 'Vyberte pozici pro uložení aktuální bitvy. Uložené pozice se uchovávají v prohlížeči.'
+          : 'Vyberte uloženou pozici pro návrat do bitvy.'
+      }</p>
+      <div id="save-feedback" class="cheat-feedback" aria-live="polite"></div>
+      <div id="save-slot-list" class="save-slot-list"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;">
+        ${
+          inGame
+            ? `<button type="button" id="save-switch-mode" class="btn-secondary">${
+                effectiveMode === 'save' ? 'Přepnout na Načíst hru' : 'Přepnout na Uložit hru'
+              }</button>`
+            : '<span></span>'
+        }
+        <button type="button" id="save-close" class="btn-secondary">Zavřít</button>
+      </div>`
+    );
+    dialog.classList.add('options');
+
+    const listEl = dialog.querySelector<HTMLElement>('#save-slot-list')!;
+    const feedbackEl = dialog.querySelector<HTMLElement>('#save-feedback')!;
+
+    const formatDate = (ts: number) => {
+      try {
+        return new Date(ts).toLocaleString('cs-CZ', {
+          day: '2-digit',
+          month: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+      } catch {
+        return '';
+      }
+    };
+
+    const renderSlots = () => {
+      const slots = listSaveSlots();
+      listEl.innerHTML = '';
+      for (const slot of slots) {
+        const row = document.createElement('div');
+        row.className = `save-slot${slot.meta ? ' filled' : ' empty'}`;
+
+        const info = document.createElement('div');
+        info.className = 'save-slot-info';
+        if (slot.meta) {
+          const h = HOUSES[slot.meta.house];
+          const diff = DIFFICULTIES[slot.meta.difficulty]?.name ?? slot.meta.difficulty;
+          const mins = Math.floor(slot.meta.battleTime / 60);
+          const secs = String(slot.meta.battleTime % 60).padStart(2, '0');
+          info.innerHTML = `
+            <div class="save-slot-title">
+              <strong>${slot.defaultLabel}</strong>
+              <span class="save-house-badge" style="color:${h?.colorLight ?? '#ffd86b'}">${h?.name ?? slot.meta.house}</span>
+              <span class="save-date">${formatDate(slot.meta.savedAt)}</span>
+            </div>
+            <div class="save-slot-meta">
+              Mise ${slot.meta.level} · ${slot.meta.regionName} · ${diff} · ${mins}:${secs} · ${slot.meta.credits} kr.${slot.meta.cheatsUsed ? ' · ★' : ''}
+            </div>`;
+        } else {
+          info.innerHTML = `
+            <div class="save-slot-title"><strong>${slot.defaultLabel}</strong></div>
+            <div class="save-slot-meta">Prázdná pozice</div>`;
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'save-slot-actions';
+
+        if (effectiveMode === 'save' && this.state) {
+          const saveBtn = document.createElement('button');
+          saveBtn.type = 'button';
+          saveBtn.className = 'btn-primary';
+          saveBtn.textContent = slot.meta ? 'Přepsat' : 'Uložit';
+          saveBtn.onclick = () => {
+            const res = saveGameToSlot(slot.slotId as SaveSlotId, this.state!);
+            if (res.ok) {
+              this.sound.play('ready');
+              pushAlert(this.state!, `Hra uložena (${slot.defaultLabel}).`, 'success');
+              feedbackEl.textContent = `Uloženo do „${slot.defaultLabel}“.`;
+              feedbackEl.className = 'cheat-feedback ok';
+              renderSlots();
+            } else {
+              this.sound.play('alert');
+              feedbackEl.textContent = res.error ?? 'Uložení selhalo.';
+              feedbackEl.className = 'cheat-feedback err';
+            }
+          };
+          actions.append(saveBtn);
+        }
+
+        if (slot.meta) {
+          const loadBtn = document.createElement('button');
+          loadBtn.type = 'button';
+          loadBtn.className = effectiveMode === 'load' ? 'btn-primary' : 'btn-secondary';
+          loadBtn.textContent = 'Načíst';
+          loadBtn.onclick = () => {
+            const loaded = loadGameFromSlot(slot.slotId as SaveSlotId);
+            if (!loaded) {
+              this.sound.play('alert');
+              feedbackEl.textContent = 'Pozici se nepodařilo načíst.';
+              feedbackEl.className = 'cheat-feedback err';
+              return;
+            }
+            this.sound.play('ready');
+            dialog.close();
+            this.launchGameState(loaded, true);
+          };
+          actions.append(loadBtn);
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn-secondary';
+          delBtn.title = 'Smazat uloženou pozici';
+          delBtn.textContent = '✕';
+          delBtn.onclick = () => {
+            deleteSaveSlot(slot.slotId as SaveSlotId);
+            this.sound.play('select');
+            feedbackEl.textContent = `Pozice „${slot.defaultLabel}“ smazána.`;
+            feedbackEl.className = 'cheat-feedback';
+            renderSlots();
+          };
+          actions.append(delBtn);
+        }
+
+        row.append(info, actions);
+        listEl.append(row);
+      }
+    };
+
+    dialog.querySelector('#save-switch-mode')?.addEventListener('click', () => {
+      const nextMode = effectiveMode === 'save' ? 'load' : 'save';
+      dialog.addEventListener('close', () => this.openSaveLoadModal(nextMode), { once: true });
+      dialog.close();
+    });
+    dialog.querySelector('#save-close')!.addEventListener('click', () => dialog.close());
+    renderSlots();
+  }
+
+  private openCommandPrompt() {
+    const state = this.state;
+    if (!state || this.dialog) return;
+    const dialog = this.modal(
+      '',
+      `<form id="cmd-form" class="cmd-prompt-form">
+        <span class="cmd-prefix">&gt;</span>
+        <input id="cmd-input" type="text" autocomplete="off" spellcheck="false" placeholder="Zadejte příkaz..." />
+      </form>`
+    );
+    dialog.classList.add('cmd-prompt-dialog');
+    dialog.querySelector('h2')?.remove();
+
+    const input = dialog.querySelector<HTMLInputElement>('#cmd-input')!;
+    dialog.querySelector<HTMLFormElement>('#cmd-form')!.onsubmit = (ev) => {
+      ev.preventDefault();
+      const typed = input.value.trim().toLowerCase();
+      if (typed === 'cheater') {
+        this.sound.play('ready');
+        dialog.addEventListener('close', () => this.openCheats(), { once: true });
+        dialog.close();
+        return;
+      }
+      dialog.close();
+    };
+    input.focus();
   }
 
   private openCheats() {
@@ -1068,7 +1288,56 @@ class DuneApp {
     const onBlur = () => this.clearInput();
     const onKeyDown = (e: KeyboardEvent) => {
       const state = this.state;
-      if (!state || this.dialog || state.status !== 'playing') return;
+      if (!state || state.status !== 'playing') return;
+
+      // Secret "cheater" phrase opens the hidden Cheat Console (works in battle and in the Pause Menu)
+      const targetTag = (e.target as HTMLElement | null)?.tagName;
+      const typingInInput = targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT';
+      const inPauseMenu = this.dialog?.dataset.menu === 'pause';
+      if (!typingInInput && !e.ctrlKey && !e.metaKey && !e.altKey && (!this.dialog || inPauseMenu)) {
+        const now = performance.now();
+        if (now - this.cheatBufferTime > 3000) {
+          this.cheatBuffer = '';
+          this.cheatCamSnapshot = null;
+        }
+        this.cheatBufferTime = now;
+        // Snapshot camera before 'c' so typing "cheater" on the battlefield restores camera angle/pos cleanly
+        if (!inPauseMenu && e.key.toLowerCase() === 'c' && !this.cheatBuffer.endsWith('c')) {
+          this.cheatCamSnapshot = {
+            x: state.camera.x,
+            y: state.camera.y,
+            yaw: state.camera.yaw,
+            targetYaw: state.camera.targetYaw,
+            pitch: state.camera.pitch,
+            targetPitch: state.camera.targetPitch,
+          };
+        }
+        const secret = feedCheatSecret(this.cheatBuffer, e.key);
+        this.cheatBuffer = secret.buffer;
+        if (secret.unlocked) {
+          e.preventDefault();
+          if (this.cheatCamSnapshot) {
+            Object.assign(state.camera, this.cheatCamSnapshot);
+            this.cheatCamSnapshot = null;
+          }
+          this.sound.play('ready');
+          if (inPauseMenu && this.dialog) {
+            this.dialog.addEventListener('close', () => this.openCheats(), { once: true });
+            this.dialog.close();
+          } else {
+            this.openCheats();
+          }
+          return;
+        }
+        // Once the player has typed "ch..." of "cheater", suppress conflicting in-game hotkeys (H/E/A/R)
+        const matchingPrefix = 'cheater'.startsWith(this.cheatBuffer) && this.cheatBuffer.length >= 2;
+        if (!inPauseMenu && matchingPrefix) {
+          e.preventDefault();
+          return;
+        }
+      }
+
+      if (this.dialog) return;
       const field = e.target === canvas || e.target === document.body;
       const group = /^Digit[1-9]$/.test(e.code);
       if ((e.ctrlKey || e.metaKey) && !group) return;
@@ -1083,7 +1352,7 @@ class DuneApp {
       if (e.code === 'F1') return this.openHelp();
       if (e.code === 'Enter' && field) {
         e.preventDefault();
-        return this.openCheats();
+        return this.openCommandPrompt();
       }
       if (e.code === 'Escape') {
         e.preventDefault();

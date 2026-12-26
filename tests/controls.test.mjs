@@ -368,3 +368,138 @@ test('rebalanced weapons and durability uphold Dune II unit roles', () => {
   assert(BUILDINGS.rocket_turret.hp >= 600 && BUILDINGS.conyard.hp >= 1400);
   assert(WEAPONS.sabotage.damage * WEAPONS.sabotage.damageVs.structure >= BUILDINGS.palace.hp);
 });
+
+test('secret "cheater" phrase unlocks cheats only after full word is typed', () => {
+  let buf = '';
+  let unlocked = false;
+  for (const ch of 'abcdecheate') {
+    const res = sim.feedCheatSecret(buf, ch);
+    buf = res.buffer;
+    assert.equal(res.unlocked, false);
+  }
+  const final = sim.feedCheatSecret(buf, 'R');
+  unlocked = final.unlocked;
+  assert.equal(unlocked, true);
+  assert.equal(final.buffer, '');
+});
+
+test('save and load round-trip preserves tiles, units, buildings, economy, and sonic hitIds', () => {
+  const mem = new Map();
+  const storage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, v),
+    removeItem: (k) => mem.delete(k),
+  };
+
+  assert.equal(sim.hasAnySave(storage), false);
+  const state = createInitialGameState(getMissionForHouse('ordos', 4), 'hard');
+  const x = state.playerBaseX;
+  const y = state.playerBaseY;
+  state.playerEcon.credits = 2345;
+  state.tiles[y * state.mapWidth + x].concreteOwner = 'player';
+  state.projectiles.push({
+    id: state.nextEntityId++,
+    weapon: 'sonic',
+    team: 'player',
+    house: 'atreides',
+    x: 10,
+    y: 10,
+    startX: 9,
+    startY: 10,
+    targetX: 15,
+    targetY: 10,
+    targetEntityId: null,
+    vx: 10,
+    vy: 0,
+    speed: 10,
+    age: 0.1,
+    maxAge: 0.6,
+    hitIds: new Set([101, 202]),
+  });
+
+  const saved = sim.saveGameToSlot('slot-1', state, undefined, storage);
+  assert.equal(saved.ok, true);
+  assert.equal(sim.hasAnySave(storage), true);
+  const slots = sim.listSaveSlots(storage);
+  assert.equal(slots.find((s) => s.slotId === 'slot-1')?.meta?.credits, 2345);
+
+  const loaded = sim.loadGameFromSlot('slot-1', storage);
+  assert(loaded);
+  assert.equal(loaded.difficulty, 'hard');
+  assert.equal(loaded.playerHouse, 'ordos');
+  assert.equal(loaded.mission.level, 4);
+  assert.equal(loaded.playerEcon.credits, 2345);
+  assert.equal(loaded.tiles.length, state.tiles.length);
+  assert.equal(loaded.tiles[y * state.mapWidth + x].concreteOwner, 'player');
+  assert.equal(loaded.buildings.length, state.buildings.length);
+  assert.equal(loaded.units.length, state.units.length);
+  assert(loaded.projectiles[0].hitIds instanceof Set);
+  assert(loaded.projectiles[0].hitIds.has(101) && loaded.projectiles[0].hitIds.has(202));
+
+  // Verify loaded state simulates cleanly without errors
+  advance(loaded, 2);
+  assert.equal(loaded.status, 'playing');
+
+  sim.deleteSaveSlot('slot-1', storage);
+  assert.equal(sim.hasAnySave(storage), false);
+});
+
+test('all armed units attack sandworms, wounded worm flees, and killing it spawns a spice patch', () => {
+  const state = createInitialGameState(getMissionForHouse('atreides', 4));
+  // Ensure there is a sandworm on a clean open sand area
+  const cx = 24;
+  const cy = 24;
+  for (let y = cy - 4; y <= cy + 4; y++) {
+    for (let x = cx - 4; x <= cx + 4; x++) {
+      const t = state.tiles[y * state.mapWidth + x];
+      t.terrain = 'sand';
+      t.spice = 0;
+      t.buildingId = null;
+      t.visible = true;
+      t.explored = true;
+    }
+  }
+  const worm = state.worms[0];
+  assert(worm, 'Mission 4 should have a sandworm');
+  worm.x = cx + 0.5;
+  worm.y = cy + 0.5;
+  worm.hp = 420;
+  worm.maxHp = 750;
+  worm.state = 'roaming';
+  worm.stateTimer = 8;
+
+  // Player right-click target resolves the visible worm
+  assert.equal(sim.commandTarget(state, worm.x, worm.y).enemyId, worm.id);
+
+  // Place a squad of tanks around it in guard/idle mode
+  const tanks = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const t = sim.spawnUnit(state, 'siege_tank', worm.x + Math.cos(a) * 3.5, worm.y + Math.sin(a) * 3.5, 'player', 'atreides');
+    t.order = 'guard';
+    tanks.push(t);
+  }
+
+  // First volley wounds worm below 55% -> worm enters fleeing state
+  advance(state, 1.0);
+  const stillAlive = state.worms.find((w) => w.id === worm.id);
+  if (stillAlive) {
+    assert.equal(stillAlive.state, 'fleeing', 'Wounded sandworm should react by fleeing');
+  }
+
+  // Keep firing until the worm is killed
+  advance(state, 6.0);
+  assert.equal(state.worms.some((w) => w.id === worm.id), false, 'Slain sandworm should be removed');
+
+  // Verify a spice patch appeared where the worm died
+  let spiceTiles = 0;
+  for (let y = cy - 6; y <= cy + 6; y++) {
+    for (let x = cx - 6; x <= cx + 6; x++) {
+      const t = state.tiles[y * state.mapWidth + x];
+      if (t && t.spice > 0 && (t.terrain === 'spice_thin' || t.terrain === 'spice_thick')) {
+        spiceTiles++;
+      }
+    }
+  }
+  assert(spiceTiles >= 5, `Expected a spice patch (>= 5 tiles) where worm died, got ${spiceTiles}`);
+});

@@ -1035,6 +1035,18 @@ export class GameRenderer3D {
       }
     }
 
+    // Health bars for visible sandworms when damaged or actively hunting/fleeing
+    for (const worm of state.worms) {
+      if (worm.hp <= 0 || (worm.state === 'retreating' && worm.emergeProgress <= 0.05)) continue;
+      const tile = state.tiles[Math.floor(worm.y) * state.mapWidth + Math.floor(worm.x)];
+      if (!tile || !tile.visible) continue;
+      const p = this.worldToScreen(state, mainCanvas, worm.x, worm.y, 1.25);
+      if (p.x < -50 || p.x > w + 50 || p.y < -40 || p.y > h + 40) continue;
+      if (worm.hp < worm.maxHp || worm.state === 'hunting' || worm.state === 'emerging' || worm.state === 'fleeing') {
+        drawHealthBar(ctx, p.x - 24, p.y, 48, 5, worm.hp / worm.maxHp);
+      }
+    }
+
     // Health bars, spice load bars & control group badges for units
     for (const u of state.units) {
       const tile = state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)];
@@ -1245,7 +1257,7 @@ export class GameRenderer3D {
       ctx.strokeRect(site.tileX * sx, site.tileY * sy, def.width * sx, def.height * sy);
     }
     for (const w of state.worms) {
-      if (w.state === 'hunting' || w.state === 'emerging') {
+      if (w.state === 'hunting' || w.state === 'emerging' || w.state === 'fleeing') {
         ctx.fillStyle = this.reduced || Math.floor(state.time * 6) % 2 === 0 ? '#ffffff' : '#ff3b3b';
         ctx.fillRect(w.x * sx - 2.5, w.y * sy - 2.5, 5, 5);
       }

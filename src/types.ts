@@ -299,7 +299,7 @@ export interface Sandworm {
   y: number;
   angle: number;
   targetUnitId: number | null;
-  state: 'roaming' | 'hunting' | 'emerging' | 'retreating';
+  state: 'roaming' | 'hunting' | 'emerging' | 'fleeing' | 'retreating';
   stateTimer: number;
   hp: number;
   maxHp: number;

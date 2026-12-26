@@ -911,7 +911,7 @@ function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void 
         const cx = b.tileX + b.width * 0.5;
         const cy = b.tileY + b.height * 0.5;
 
-        let bestTarget: Unit | null = null;
+        let bestTarget: { id: number; x: number; y: number } | null = null;
         let bestDist = wDef.range;
         for (const u of state.units) {
           if (u.team === b.team || u.hp <= 0) continue;
@@ -919,6 +919,15 @@ function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void 
           if (d <= bestDist) {
             bestDist = d;
             bestTarget = u;
+          }
+        }
+        // Defensive turrets also fire at visible sandworms approaching the base!
+        for (const worm of state.worms) {
+          if (!isWormTargetable(worm)) continue;
+          const d = Math.hypot(worm.x - cx, worm.y - cy);
+          if (d <= bestDist && (!bestTarget || d + 0.6 < bestDist)) {
+            bestDist = d;
+            bestTarget = worm;
           }
         }
         if (bestTarget) {
@@ -1310,10 +1319,18 @@ function updateRepairOrder(state: GameState, u: Unit): void {
   }
 }
 
+function isWormTargetable(w: Sandworm): boolean {
+  return w.hp > 0 && w.state !== 'retreating';
+}
+
 function findEntityById(
   state: GameState,
   id: number | null
-): { kind: 'unit'; entity: Unit; x: number; y: number; team: Team } | { kind: 'building'; entity: Building; x: number; y: number; team: Team } | null {
+):
+  | { kind: 'unit'; entity: Unit; x: number; y: number; team: Team }
+  | { kind: 'building'; entity: Building; x: number; y: number; team: Team }
+  | { kind: 'worm'; entity: Sandworm; x: number; y: number; team: 'neutral' }
+  | null {
   if (id === null) return null;
   const u = state.units.find((item) => item.id === id && item.hp > 0);
   if (u) return { kind: 'unit', entity: u, x: u.x, y: u.y, team: u.team };
@@ -1326,6 +1343,10 @@ function findEntityById(
       y: b.tileY + b.height * 0.5,
       team: b.team,
     };
+  }
+  const w = state.worms.find((item) => item.id === id && isWormTargetable(item));
+  if (w) {
+    return { kind: 'worm', entity: w, x: w.x, y: w.y, team: 'neutral' };
   }
   return null;
 }
@@ -1345,6 +1366,15 @@ function findNearestEnemyForUnit(
       const d = Math.hypot(other.x - u.x, other.y - u.y);
       if (d <= searchRange && (!best || d < best.dist)) {
         best = { id: other.id, x: other.x, y: other.y, dist: d, isBuilding: false };
+      }
+    }
+    // All armed units also engage sandworms in range!
+    for (const w of state.worms) {
+      if (!isWormTargetable(w)) continue;
+      const d = Math.hypot(w.x - u.x, w.y - u.y);
+      const score = d + 0.9;
+      if (d <= searchRange && (!best || score < best.dist)) {
+        best = { id: w.id, x: w.x, y: w.y, dist: d, isBuilding: false };
       }
     }
   }
@@ -1834,6 +1864,13 @@ function updateProjectiles(state: GameState, dt: number, cb?: SimCallbacks): voi
           applyDamageToBuilding(state, b, wDef.damage * wDef.damageVs.structure, p.team);
         }
       }
+      for (const worm of state.worms) {
+        if (!isWormTargetable(worm) || p.hitIds.has(worm.id)) continue;
+        if (Math.hypot(worm.x - p.x, worm.y - p.y) < 1.15) {
+          p.hitIds.add(worm.id);
+          applyDamageToWorm(state, worm, wDef.damage * wDef.damageVs.heavy, p.startX, p.startY, cb);
+        }
+      }
       if (p.age < p.maxAge) active.push(p);
       continue;
     }
@@ -1853,9 +1890,14 @@ function detonateProjectile(state: GameState, p: Projectile, cb?: SimCallbacks):
   const wDef = WEAPONS[p.weapon];
   const radius = Math.max(0.65, wDef.splashRadius);
 
-  // Deviator nerve-gas converts enemy vehicles!
+  // Deviator nerve-gas converts enemy vehicles (and still stings sandworms!)
   if (wDef.deviateDuration) {
     spawnBurst(state, p.x, p.y, '#5cff7a', 12, 'gas');
+    for (const worm of state.worms) {
+      if (isWormTargetable(worm) && Math.hypot(worm.x - p.x, worm.y - p.y) <= radius + 0.9) {
+        applyDamageToWorm(state, worm, wDef.damage, p.startX, p.startY, cb);
+      }
+    }
     for (const u of state.units) {
       if (u.team === p.team || u.hp <= 0 || UNITS[u.type].isInfantry) continue;
       if (Math.hypot(u.x - p.x, u.y - p.y) <= radius + 0.4) {
@@ -1879,13 +1921,8 @@ function detonateProjectile(state: GameState, p: Projectile, cb?: SimCallbacks):
 
   // Damage sandworms if shot nearby!
   for (const worm of state.worms) {
-    if (worm.state !== 'retreating' && Math.hypot(worm.x - p.x, worm.y - p.y) < radius + 1.0) {
-      worm.hp -= wDef.damage;
-      if (worm.hp <= worm.maxHp * 0.45) {
-        worm.state = 'retreating';
-        worm.stateTimer = 14;
-        pushAlert(state, 'Písečný červ byl zahnán zpět pod písek!', 'info', worm.x, worm.y);
-      }
+    if (isWormTargetable(worm) && Math.hypot(worm.x - p.x, worm.y - p.y) < radius + 1.0) {
+      applyDamageToWorm(state, worm, wDef.damage * wDef.damageVs.heavy, p.startX, p.startY, cb);
     }
   }
 
@@ -1947,6 +1984,82 @@ function applyDamageToBuilding(state: GameState, b: Building, amount: number, at
   }
 }
 
+function spawnWormSpiceBloom(state: GameState, cx: number, cy: number): void {
+  const w = state.mapWidth;
+  const h = state.mapHeight;
+  const tx0 = Math.floor(cx);
+  const ty0 = Math.floor(cy);
+  const radius = 2.4;
+  const rCeil = Math.ceil(radius);
+
+  for (let dy = -rCeil; dy <= rCeil; dy++) {
+    for (let dx = -rCeil; dx <= rCeil; dx++) {
+      const x = tx0 + dx;
+      const y = ty0 + dy;
+      if (x < 1 || y < 1 || x >= w - 1 || y >= h - 1) continue;
+      const dist = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+      if (dist > radius) continue;
+      const tile = state.tiles[y * w + x];
+      if (tile.buildingId !== null) continue;
+      if (
+        tile.terrain !== 'sand' &&
+        tile.terrain !== 'dunes' &&
+        tile.terrain !== 'spice_thin' &&
+        tile.terrain !== 'spice_thick'
+      ) {
+        continue;
+      }
+      if (dist <= 1.35) {
+        tile.terrain = 'spice_thick';
+        tile.spice = Math.min(100, Math.max(tile.spice, 85 + Math.random() * 15));
+      } else {
+        if (tile.terrain !== 'spice_thick') tile.terrain = 'spice_thin';
+        tile.spice = Math.min(100, Math.max(tile.spice, 48 + Math.random() * 20));
+      }
+      state.terrainDirtyTiles.push({ x, y });
+    }
+  }
+  state.minimapDirty = true;
+}
+
+function applyDamageToWorm(
+  state: GameState,
+  worm: Sandworm,
+  amount: number,
+  fromX: number,
+  fromY: number,
+  cb?: SimCallbacks
+): void {
+  if (!isWormTargetable(worm) || amount <= 0) return;
+  worm.hp -= amount;
+  spawnBurst(state, worm.x, worm.y, '#e3b060', 3, 'worm_sand');
+
+  if (worm.hp <= 0) {
+    worm.hp = 0;
+    spawnWormSpiceBloom(state, worm.x, worm.y);
+    spawnExplosion(state, worm.x, worm.y, 2.2, 0, 'player', cb);
+    spawnBurst(state, worm.x, worm.y, '#ff8a24', 24, 'spice');
+    pushAlert(state, 'Shai-Hulud byl zabit! Na místě vytryskla bohatá skvrna koření!', 'success', worm.x, worm.y);
+    cb?.onSound?.('worm');
+    return;
+  }
+
+  const fleeAngle = Math.atan2(worm.y - fromY, worm.x - fromX);
+  if (worm.hp <= worm.maxHp * 0.55 && worm.state !== 'fleeing') {
+    worm.state = 'fleeing';
+    worm.targetUnitId = null;
+    worm.emergeProgress = 0;
+    worm.stateTimer = 4.2;
+    worm.angle = fleeAngle;
+    pushAlert(state, 'Písečný červ byl zraněn a prchá do pouště!', 'info', worm.x, worm.y);
+    cb?.onSound?.('worm');
+  } else if (worm.state === 'roaming') {
+    // React immediately to incoming fire by veering away
+    worm.angle = fleeAngle;
+    worm.stateTimer = 2.5;
+  }
+}
+
 export function spawnExplosion(
   state: GameState,
   x: number,
@@ -1971,6 +2084,13 @@ export function spawnExplosion(
       const d = Math.max(0, Math.hypot(bx - x, by - y) - Math.max(b.width, b.height) * 0.4);
       if (d <= radius + 0.4 && b.team !== team) {
         b.hp -= directDamage * Math.max(0.35, 1 - d / (radius + 0.8));
+      }
+    }
+    for (const worm of state.worms) {
+      if (!isWormTargetable(worm)) continue;
+      const d = Math.hypot(worm.x - x, worm.y - y);
+      if (d <= radius + 0.9) {
+        applyDamageToWorm(state, worm, directDamage * Math.max(0.35, 1 - d / (radius + 1.0)), x, y, cb);
       }
     }
   }
@@ -2063,6 +2183,7 @@ function updateSandworms(state: GameState, dt: number, cb?: SimCallbacks): void 
   };
 
   for (const w of state.worms) {
+    if (w.hp <= 0) continue;
     w.stateTimer -= dt;
     w.rippleTimer += dt;
 
@@ -2070,8 +2191,44 @@ function updateSandworms(state: GameState, dt: number, cb?: SimCallbacks): void 
       w.emergeProgress = Math.max(0, w.emergeProgress - dt * 2);
       if (w.stateTimer <= 0) {
         w.state = 'roaming';
-        w.hp = w.maxHp;
+        w.hp = Math.min(w.maxHp, w.hp + w.maxHp * 0.45);
         w.stateTimer = 8;
+      }
+      continue;
+    }
+
+    if (w.state === 'fleeing') {
+      w.emergeProgress = Math.max(0, w.emergeProgress - dt * 2.5);
+      if (w.stateTimer <= 0) {
+        w.state = 'retreating';
+        w.stateTimer = 18;
+        pushAlert(state, 'Písečný červ zmizel hluboko pod pískem.', 'info', w.x, w.y);
+        continue;
+      }
+      const fleeSpeed = 3.15;
+      const nx = w.x + Math.cos(w.angle) * fleeSpeed * dt;
+      const ny = w.y + Math.sin(w.angle) * fleeSpeed * dt;
+      if (isSandTile(nx, ny)) {
+        w.x = nx;
+        w.y = ny;
+      } else {
+        w.angle = normalizeAngle(w.angle + Math.PI * 0.55);
+      }
+      w.segments[0] = { x: w.x, y: w.y };
+      for (let i = 1; i < w.segments.length; i++) {
+        const prev = w.segments[i - 1];
+        const seg = w.segments[i];
+        const dx = prev.x - seg.x;
+        const dy = prev.y - seg.y;
+        const d = Math.hypot(dx, dy) || 0.001;
+        if (d > 0.45) {
+          seg.x = prev.x - (dx / d) * 0.45;
+          seg.y = prev.y - (dy / d) * 0.45;
+        }
+      }
+      if (w.rippleTimer > 0.14) {
+        w.rippleTimer = 0;
+        spawnBurst(state, w.x, w.y, '#d6a45c', 2, 'worm_sand');
       }
       continue;
     }
@@ -2183,6 +2340,11 @@ function updateSandworms(state: GameState, dt: number, cb?: SimCallbacks): void 
       });
     }
   }
+
+  // Remove slain sandworms cleanly
+  if (state.worms.some((w) => w.hp <= 0)) {
+    state.worms = state.worms.filter((w) => w.hp > 0);
+  }
 }
 
 function updateParticlesAndDecals(state: GameState, dt: number): void {
@@ -2249,8 +2411,11 @@ export function commandTarget(state: GameState, x: number, y: number) {
   const enemy = state.units.find(u => u.team === 'enemy' && u.hp > 0 &&
     Math.hypot(u.x - x, u.y - y) < 0.75 &&
     state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)]?.visible);
+  const worm = state.worms.find(w => isWormTargetable(w) &&
+    Math.hypot(w.x - x, w.y - y) < 1.25 &&
+    state.tiles[Math.floor(w.y) * state.mapWidth + Math.floor(w.x)]?.visible);
   return {
-    enemyId: enemy?.id ?? (building?.team === 'enemy' &&
+    enemyId: enemy?.id ?? worm?.id ?? (building?.team === 'enemy' &&
       state.tiles[building.tileY * state.mapWidth + building.tileX]?.explored ? building.id : null),
     friendly: building?.team === 'player' ? building : undefined,
     spice: tile?.explored && tile.spice > 0,

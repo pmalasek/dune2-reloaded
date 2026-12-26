@@ -39,7 +39,9 @@ export function mentatPortraitHtml(house: PlayableHouseId): string {
 export function renderTitleScreen(
   container: HTMLElement,
   progress: CampaignProgress,
-  onSelectHouse: (house: PlayableHouseId) => void
+  onSelectHouse: (house: PlayableHouseId) => void,
+  onOpenLoad?: () => void,
+  hasSaves = false
 ): void {
   const houses: PlayableHouseId[] = ['atreides', 'harkonnen', 'ordos'];
   container.innerHTML = `
@@ -48,6 +50,7 @@ export function renderTitleScreen(
         <h1>DUNE II</h1>
         <div class="tagline">Arrakis Reborn</div>
         <div class="quote">„Kdo ovládá koření, ovládá celý vesmír.“</div>
+        ${hasSaves ? `<div class="title-actions"><button class="btn-secondary" id="btn-title-load">Načíst uloženou hru</button></div>` : ''}
       </div>
       <div class="house-grid">
         ${houses
@@ -80,6 +83,7 @@ export function renderTitleScreen(
       onSelectHouse(house);
     });
   });
+  container.querySelector('#btn-title-load')?.addEventListener('click', () => onOpenLoad?.());
 }
 
 export function renderCampaignMapScreen(
@@ -95,6 +99,7 @@ export function renderCampaignMapScreen(
     onToggleUnlockAll: () => void;
     onSelectDifficulty: (d: DifficultyId) => void;
     onLaunchMission: (level: number) => void;
+    onOpenLoad?: () => void;
   }
 ): void {
   const hDef = HOUSES[house];
@@ -118,11 +123,14 @@ export function renderCampaignMapScreen(
           <button class="btn-secondary" id="btn-back-houses">← Výběr rodu</button>
           <h2>${hDef.name} — Taktická mapa Arrakisu (${completed.size}/9)</h2>
         </div>
-        <details class="campaign-options"><summary>Volby kampaně</summary>
-          <button class="btn-secondary" id="btn-toggle-unlock">
-            ${unlockAll ? 'Vrátit postupné odemykání' : 'Odemknout všechny mise'}
-          </button>
-        </details>
+        <div class="map-topbar-right">
+          <button class="btn-secondary" id="btn-map-load">Načíst hru</button>
+          <details class="campaign-options"><summary>Volby kampaně</summary>
+            <button class="btn-secondary" id="btn-toggle-unlock">
+              ${unlockAll ? 'Vrátit postupné odemykání' : 'Odemknout všechny mise'}
+            </button>
+          </details>
+        </div>
       </div>
 
       <div class="map-layout">
@@ -234,6 +242,7 @@ export function renderCampaignMapScreen(
   `;
 
   container.querySelector('#btn-back-houses')?.addEventListener('click', callbacks.onBack);
+  container.querySelector('#btn-map-load')?.addEventListener('click', () => callbacks.onOpenLoad?.());
   container.querySelector('#btn-toggle-unlock')?.addEventListener('click', callbacks.onToggleUnlockAll);
   container.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((btn) => {
     btn.addEventListener('click', () => {
