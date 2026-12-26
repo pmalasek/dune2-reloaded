@@ -494,6 +494,17 @@ dialog::backdrop{background:#07090ab8;backdrop-filter:blur(4px)}
 .options dl{display:grid;grid-template-columns:auto 1fr;font-size:14px;gap:10px}
 .options dt,.options h3{color:var(--amber-bright)}
 .options dd{margin:0}
+.cheat-form{display:flex;gap:8px;margin-bottom:8px}
+.cheat-form input{flex:1;background:#0e1215;color:var(--text);border:1px solid #8a7452;border-radius:4px;padding:8px 12px;font:600 14px ui-monospace,monospace}
+.cheat-feedback{min-height:22px;font-size:13px;font-weight:600;margin-bottom:10px}
+.cheat-feedback.ok{color:#92e5c4}
+.cheat-feedback.err{color:#ffa18d}
+.cheat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+.cheat-chip{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:9px 10px!important;text-align:left;min-height:auto!important;background:#1a1e21!important;border:1px solid #4d4a44!important}
+.cheat-chip strong{color:var(--amber-bright);font-size:13px}
+.cheat-chip code{color:#92e5c4;font:600 11.5px ui-monospace,monospace;background:#101417;padding:2px 5px;border-radius:3px}
+.cheat-chip span{color:var(--text-dim);font-size:11.5px;font-weight:400;line-height:1.3}
+.cheat-chip.active{border-color:#92e5c4!important;background:#182b24!important}
 .group-picker{grid-template-columns:repeat(3,1fr);margin:14px 0}
 .game-shell{
  --gold:#ffcc79;--muted:#c5c3ba;--line:#494741;--ok:#92e5c4;

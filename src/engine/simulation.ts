@@ -102,6 +102,15 @@ export function recalculateEconomy(state: GameState): void {
 export function updateFogOfWar(state: GameState): void {
   const w = state.mapWidth;
   const h = state.mapHeight;
+  if (state.cheats.revealMap) {
+    for (let i = 0; i < state.tiles.length; i++) {
+      state.tiles[i].visible = true;
+      state.tiles[i].explored = true;
+    }
+    state.fogDirty = false;
+    state.minimapDirty = true;
+    return;
+  }
   for (let i = 0; i < state.tiles.length; i++) {
     state.tiles[i].visible = false;
   }
@@ -759,7 +768,11 @@ function updateConstruction(state: GameState, dt: number, cb?: SimCallbacks) {
     }
   }
   for (const site of [...sites]) {
-    site.progress += dt * site.activeWorkers / site.totalTime;
+    if (state.cheats.instantBuild) {
+      site.progress = 1;
+    } else {
+      site.progress += dt * site.activeWorkers / site.totalTime;
+    }
     if (site.progress < 1) continue;
     const selected = state.selectedSiteId === site.id;
     removeSite(state, site);
@@ -771,7 +784,7 @@ function updateConstruction(state: GameState, dt: number, cb?: SimCallbacks) {
 function updateProduction(state: GameState, dt: number, cb?: SimCallbacks): void {
   const econ = state.playerEcon;
   const lowPower = econ.powerProduced < econ.powerConsumed;
-  const speedMult = lowPower ? 0.5 : 1.0;
+  const speedMult = state.cheats.instantBuild ? 40.0 : lowPower ? 0.5 : 1.0;
 
   updateConstruction(state, dt * speedMult, cb);
 
@@ -808,6 +821,11 @@ function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void 
   const toDestroy: Building[] = [];
 
   for (const b of state.buildings) {
+    if (b.hp <= 0) {
+      toDestroy.push(b);
+      continue;
+    }
+
     b.animPhase += dt;
     const def = BUILDINGS[b.type];
     const econ = b.team === 'player' ? state.playerEcon : state.enemyEcon;
@@ -883,28 +901,29 @@ function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void 
     if (b.recoil > 0) b.recoil = Math.max(0, b.recoil - dt * 5);
     if (def.weapon) {
       if (b.cooldown > 0) b.cooldown -= dt;
-      if (def.requiresPowerToFire && lowPower) continue;
-      const wDef = WEAPONS[def.weapon];
-      const cx = b.tileX + b.width * 0.5;
-      const cy = b.tileY + b.height * 0.5;
+      if (!def.requiresPowerToFire || !lowPower) {
+        const wDef = WEAPONS[def.weapon];
+        const cx = b.tileX + b.width * 0.5;
+        const cy = b.tileY + b.height * 0.5;
 
-      let bestTarget: Unit | null = null;
-      let bestDist = wDef.range;
-      for (const u of state.units) {
-        if (u.team === b.team || u.hp <= 0) continue;
-        const d = Math.hypot(u.x - cx, u.y - cy);
-        if (d <= bestDist) {
-          bestDist = d;
-          bestTarget = u;
+        let bestTarget: Unit | null = null;
+        let bestDist = wDef.range;
+        for (const u of state.units) {
+          if (u.team === b.team || u.hp <= 0) continue;
+          const d = Math.hypot(u.x - cx, u.y - cy);
+          if (d <= bestDist) {
+            bestDist = d;
+            bestTarget = u;
+          }
         }
-      }
-      if (bestTarget) {
-        const desired = Math.atan2(bestTarget.y - cy, bestTarget.x - cx);
-        b.turretAngle = rotateTowards(b.turretAngle, desired, 6.5 * dt);
-        if (b.cooldown <= 0 && Math.abs(normalizeAngle(desired - b.turretAngle)) < 0.35) {
-          fireWeapon(state, def.weapon, b.team, b.house, cx, cy, bestTarget.x, bestTarget.y, bestTarget.id, cb);
-          b.cooldown = wDef.cooldown;
-          b.recoil = 1;
+        if (bestTarget) {
+          const desired = Math.atan2(bestTarget.y - cy, bestTarget.x - cx);
+          b.turretAngle = rotateTowards(b.turretAngle, desired, 6.5 * dt);
+          if (b.cooldown <= 0 && Math.abs(normalizeAngle(desired - b.turretAngle)) < 0.35) {
+            fireWeapon(state, def.weapon, b.team, b.house, cx, cy, bestTarget.x, bestTarget.y, bestTarget.id, cb);
+            b.cooldown = wDef.cooldown;
+            b.recoil = 1;
+          }
         }
       }
     }
@@ -1419,7 +1438,9 @@ function fireWeapon(
   const dx = targetX - x;
   const dy = targetY - y;
   const dist = Math.hypot(dx, dy) || 0.1;
-  const maxAge = wDef.lineEffect ? wDef.range / wDef.projectileSpeed : Math.min(3.5, dist / wDef.projectileSpeed + 0.25);
+  const maxAge = wDef.lineEffect
+    ? (wDef.range + 0.65) / wDef.projectileSpeed
+    : Math.min(3.5, dist / wDef.projectileSpeed + 0.25);
 
   const proj: Projectile = {
     id: state.nextEntityId++,
@@ -1616,6 +1637,7 @@ function detonateProjectile(state: GameState, p: Projectile, cb?: SimCallbacks):
 }
 
 function applyDamageToUnit(state: GameState, u: Unit, amount: number, attackerTeam: Team): void {
+  if (state.cheats.godMode && u.team === 'player') return;
   const mult = attackerTeam === 'enemy' ? DIFFICULTIES[state.difficulty].enemyDamageMult : 1;
   u.hp -= amount * mult;
   if (u.team === 'player' && attackerTeam === 'enemy') {
@@ -1633,6 +1655,7 @@ function applyDamageToUnit(state: GameState, u: Unit, amount: number, attackerTe
 }
 
 function applyDamageToBuilding(state: GameState, b: Building, amount: number, attackerTeam: Team): void {
+  if (state.cheats.godMode && b.team === 'player') return;
   const mult = attackerTeam === 'enemy' ? DIFFICULTIES[state.difficulty].enemyDamageMult : 1;
   b.hp -= amount * mult;
   if (b.team === 'player' && attackerTeam === 'enemy') {
@@ -1649,14 +1672,16 @@ export function spawnExplosion(
   team: Team,
   cb?: SimCallbacks
 ): void {
-  if (directDamage > 0) {
+    if (directDamage > 0) {
     for (const u of state.units) {
+      if (state.cheats.godMode && u.team === 'player') continue;
       const d = Math.hypot(u.x - x, u.y - y);
       if (d <= radius + 0.5) {
         u.hp -= directDamage * Math.max(0.3, 1 - d / (radius + 0.8));
       }
     }
     for (const b of state.buildings) {
+      if (state.cheats.godMode && b.team === 'player') continue;
       const bx = b.tileX + b.width * 0.5;
       const by = b.tileY + b.height * 0.5;
       const d = Math.max(0, Math.hypot(bx - x, by - y) - Math.max(b.width, b.height) * 0.4);
@@ -1797,6 +1822,7 @@ function updateSandworms(state: GameState, dt: number, cb?: SimCallbacks): void 
     if (state.time > DIFFICULTIES[state.difficulty].wormGraceSeconds) {
       for (const u of state.units) {
         if (u.hp <= 0 || !isSandTile(u.x, u.y)) continue;
+        if (state.cheats.godMode && u.team === 'player') continue;
         const d = Math.hypot(u.x - w.x, u.y - w.y);
         // Harvesters create stronger vibration
         const effectiveD = u.type === 'harvester' ? d * 0.75 : d;

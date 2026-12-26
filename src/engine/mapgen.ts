@@ -212,6 +212,12 @@ export function createInitialGameState(
   const state: GameState = {
     mission,
     difficulty,
+    cheats: {
+      revealMap: false,
+      instantBuild: false,
+      godMode: false,
+      used: false,
+    },
     playerHouse: mission.house,
     mapWidth: w,
     mapHeight: h,

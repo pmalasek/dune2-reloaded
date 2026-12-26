@@ -285,7 +285,7 @@ export function renderEndMissionModal(
         }
       </p>
       <div class="stats-list">
-        <span>Obtížnost</span><span class="val">${DIFFICULTIES[state.difficulty].name}</span>
+        <span>Obtížnost</span><span class="val">${DIFFICULTIES[state.difficulty].name}${state.cheats.used ? ' · Cheaty' : ''}</span>
         <span>Doba bitvy</span><span class="val">${mins}:${String(secs).padStart(2, '0')}</span>
         <span>Natěžené koření</span><span class="val">${Math.round(state.stats.spiceHarvested)} kr.</span>
         <span>Zničené nepřátelské jednotky</span><span class="val">${state.stats.unitsDestroyed}</span>

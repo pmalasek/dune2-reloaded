@@ -244,3 +244,49 @@ test('difficulty presets scale starting credits and initial AI attack timer', ()
   assert(easy.aiState.attackTimer > normal.aiState.attackTimer);
   assert(normal.aiState.attackTimer > hard.aiState.attackTimer);
 });
+
+test('cheat console codes grant credits, reveal map, instant build, god mode, spawn units, and win', () => {
+  const state = start(6);
+  const startCredits = state.playerEcon.credits;
+
+  assert.equal(sim.executeCheat(state, 'neexistuje').ok, false);
+  assert.equal(sim.executeCheat(state, 'spice must flow').ok, true);
+  assert.equal(state.playerEcon.credits, startCredits + 5000);
+  assert.equal(state.cheats.used, true);
+
+  assert.equal(sim.executeCheat(state, 'prescience').ok, true);
+  assert.equal(state.cheats.revealMap, true);
+  assert(state.tiles.every((t) => t.visible && t.explored));
+
+  assert.equal(sim.executeCheat(state, 'instant build').ok, true);
+  const x = state.playerBaseX;
+  const y = state.playerBaseY;
+  assert(sim.queueBuilding(state, 'silo', x - 3, y));
+  sim.stepSimulation(state, 0.05);
+  assert(state.buildings.some((b) => b.team === 'player' && b.type === 'silo'));
+
+  assert.equal(sim.executeCheat(state, 'god mode').ok, true);
+  assert.equal(state.cheats.godMode, true);
+
+  const beforeUnits = state.units.length;
+  assert.equal(sim.executeCheat(state, 'fremen').ok, true);
+  assert.equal(state.units.length, beforeUnits + 5);
+  assert.equal(sim.executeCheat(state, 'heavy metal').ok, true);
+  assert.equal(state.units.length, beforeUnits + 6);
+
+  assert.equal(sim.executeCheat(state, 'i win').ok, true);
+  assert.equal(state.status, 'victory');
+});
+
+test('unpowered rocket turret is destroyed when HP drops to zero', () => {
+  const state = start(6);
+  // Remove all enemy power & non-turret buildings so only a single unpowered rocket turret remains
+  const turret = state.buildings.find((b) => b.team === 'enemy' && b.type === 'rocket_turret');
+  assert(turret);
+  state.buildings = state.buildings.filter((b) => b.team === 'player' || b.id === turret.id);
+  state.units = state.units.filter((u) => u.team === 'player');
+  turret.hp = 0;
+  sim.stepSimulation(state, 0.05);
+  assert.equal(state.buildings.some((b) => b.id === turret.id), false);
+  assert.equal(state.status, 'victory');
+});

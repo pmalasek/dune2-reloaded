@@ -2,6 +2,7 @@ import './style.css';
 import { SoundEngine } from './audio/sound';
 import { BUILDINGS, UNITS } from './data/definitions';
 import { getMissionForHouse } from './data/missions';
+import { CHEAT_DEFS, executeCheat } from './engine/cheats';
 import { createInitialGameState } from './engine/mapgen';
 import {
   buildersForOrder,
@@ -337,6 +338,7 @@ class DuneApp {
       <div class="menu-buttons">
         <button id="resume" autofocus>Zpět do hry</button>
         <button id="btn-help">Ovládání a nastavení</button>
+        <button id="btn-cheats">Cheaty (Enter)</button>
         <button id="btn-mute"></button><button id="btn-music"></button>
         <button id="btn-exit-map">Odejít na mapu</button>
       </div>`);
@@ -354,8 +356,66 @@ class DuneApp {
       dialog.close();
     };
     button('btn-help').onclick = () => next(() => this.openHelp());
+    button('btn-cheats').onclick = () => next(() => this.openCheats());
     button('btn-exit-map').onclick = () => next(() => this.confirm('Odejít na mapu?',
       'Rozehraná bitva se neuloží. Dokončené mise zůstanou zachované.', 'Odejít', () => this.showCampaignMap()));
+  }
+
+  private openCheats() {
+    const state = this.state;
+    if (!state) return;
+    const simCb: SimCallbacks = { onSound: (s) => this.sound.play(s) };
+    const dialog = this.modal(
+      'Cheat konzole',
+      `<p style="margin:0 0 10px;color:var(--text-dim);font-size:0.86rem;">Napište kód a stiskněte Enter, nebo klikněte přímo na vybraný cheat.</p>
+      <form id="cheat-form" class="cheat-form">
+        <input id="cheat-input" type="text" autocomplete="off" spellcheck="false" placeholder="Např. spice must flow, prescience, god mode..." />
+        <button type="submit" class="btn-primary">Použít</button>
+      </form>
+      <div id="cheat-feedback" class="cheat-feedback" aria-live="polite"></div>
+      <div id="cheat-grid" class="cheat-grid"></div>
+      <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+        <button type="button" id="cheat-close" class="btn-secondary">Zavřít (Esc)</button>
+      </div>`
+    );
+    dialog.classList.add('options');
+
+    const input = dialog.querySelector<HTMLInputElement>('#cheat-input')!;
+    const feedback = dialog.querySelector<HTMLElement>('#cheat-feedback')!;
+    const grid = dialog.querySelector<HTMLElement>('#cheat-grid')!;
+
+    const renderButtons = () => {
+      grid.innerHTML = '';
+      for (const c of CHEAT_DEFS) {
+        const active = c.isActive?.(state) ?? false;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `cheat-chip${active ? ' active' : ''}`;
+        btn.innerHTML = `<strong>${c.label}${c.isToggle ? (active ? ' · ZAP' : ' · VYP') : ''}</strong><code>${c.code}</code><span>${c.description}</span>`;
+        btn.onclick = () => runCode(c.code);
+        grid.append(btn);
+      }
+    };
+
+    const runCode = (code: string) => {
+      const res = executeCheat(state, code, simCb);
+      feedback.textContent = res.message;
+      feedback.className = `cheat-feedback ${res.ok ? 'ok' : 'err'}`;
+      renderButtons();
+      if (state.status !== 'playing') {
+        dialog.close();
+      }
+    };
+
+    dialog.querySelector<HTMLFormElement>('#cheat-form')!.onsubmit = (ev) => {
+      ev.preventDefault();
+      runCode(input.value);
+      input.value = '';
+      input.focus();
+    };
+    dialog.querySelector('#cheat-close')!.addEventListener('click', () => dialog.close());
+    renderButtons();
+    input.focus();
   }
 
   private openHelp() {
@@ -1021,6 +1081,10 @@ class DuneApp {
       if (e.repeat) return;
       if (e.code === 'Tab') return this.hud?.toggleBuildTab();
       if (e.code === 'F1') return this.openHelp();
+      if (e.code === 'Enter' && field) {
+        e.preventDefault();
+        return this.openCheats();
+      }
       if (e.code === 'Escape') {
         e.preventDefault();
         if (cancelTarget(state)) return;

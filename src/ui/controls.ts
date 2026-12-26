@@ -122,6 +122,7 @@ export function showOptions(
       <dt>Touchpad</dt><dd>Zapněte posun dvěma prsty. Pro přiblížení použijte gesto sevření či rozevření prstů nebo držte Ctrl při posunu.</dd>
       <dt>Ctrl + 1–9</dt><dd>Uložit skupinu. Číslo ji vybere, dvojstisk vycentruje. Skupinu uložíte také tlačítkem +.</dd>
       <dt>WASD / šipky</dt><dd>Kameru posunete také mezerníkem a tažením levým tlačítkem. Alt a tažení otáčí pohled. Kolečko přiblíží místo pod kurzorem.</dd>
+      <dt>Enter</dt><dd>Otevře Cheat konzoli (např. spice must flow, prescience, instant build, god mode).</dd>
       <dt>Esc</dt><dd>Zavřít okno, zrušit zaměřování, zrušit výběr nebo otevřít menu.</dd>
     </dl>
     <button class="btn-primary" id="btn-close-help">Hotovo</button>`;

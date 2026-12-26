@@ -382,9 +382,17 @@ export interface CampaignProgress {
   };
 }
 
+export interface CheatFlags {
+  revealMap: boolean;
+  instantBuild: boolean;
+  godMode: boolean;
+  used: boolean;
+}
+
 export interface GameState {
   mission: MissionConfig;
   difficulty: DifficultyId;
+  cheats: CheatFlags;
   playerHouse: PlayableHouseId;
   mapWidth: number;
   mapHeight: number;
