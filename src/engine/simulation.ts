@@ -1,0 +1,1892 @@
+import { BUILDINGS, HOUSES, UNITS, WEAPONS } from '../data/definitions';
+import {
+  Building,
+  BuildingType,
+  GameState,
+  HouseId,
+  Particle,
+  Projectile,
+  Sandworm,
+  Team,
+  Unit,
+  UnitType,
+  WeaponType,
+} from '../types';
+import { updateEnemyAI } from './ai';
+import { findPath, getTerrainSpeedMultiplier } from './pathfinding';
+
+export type SoundEvent =
+  | 'rifle'
+  | 'cannon'
+  | 'heavy_cannon'
+  | 'missile'
+  | 'sonic'
+  | 'plasma'
+  | 'explosion'
+  | 'big_explosion'
+  | 'build'
+  | 'ready'
+  | 'alert'
+  | 'worm'
+  | 'select'
+  | 'command';
+
+export interface SimCallbacks {
+  onSound?: (sound: SoundEvent) => void;
+}
+
+function normalizeAngle(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function rotateTowards(current: number, target: number, maxDelta: number): number {
+  const diff = normalizeAngle(target - current);
+  if (Math.abs(diff) <= maxDelta) return target;
+  return normalizeAngle(current + Math.sign(diff) * maxDelta);
+}
+
+export function pushAlert(
+  state: GameState,
+  text: string,
+  severity: 'info' | 'warning' | 'danger' | 'success' = 'info',
+  worldX?: number,
+  worldY?: number
+): void {
+  // Prevent identical alert spam within 3 seconds
+  const recent = state.alerts[0];
+  if (recent && recent.text === text && state.time - recent.time < 3.5) return;
+  state.alerts.unshift({
+    id: state.nextEntityId++,
+    text,
+    severity,
+    time: state.time,
+    worldX,
+    worldY,
+  });
+  if (state.alerts.length > 5) state.alerts.pop();
+}
+
+export function recalculateEconomy(state: GameState): void {
+  const calc = (team: Team) => {
+    const econ = team === 'player' ? state.playerEcon : state.enemyEcon;
+    let produced = 0;
+    let consumed = 0;
+    let capacity = 500;
+    let hasOutpost = false;
+    for (const b of state.buildings) {
+      if (b.team !== team) continue;
+      const def = BUILDINGS[b.type];
+      if (def.power > 0) {
+        // Damaged windtraps produce proportionally less power (classic Dune II!)
+        const ratio = Math.max(0.4, b.hp / b.maxHp);
+        produced += Math.round(def.power * ratio);
+      } else if (def.power < 0) {
+        consumed += Math.abs(def.power);
+      }
+      capacity += def.spiceCapacity;
+      if (b.type === 'outpost') hasOutpost = true;
+    }
+    econ.powerProduced = produced;
+    econ.powerConsumed = consumed;
+    econ.spiceCapacity = Math.max(500, capacity);
+    econ.hasRadar = hasOutpost && produced >= consumed;
+  };
+  calc('player');
+  calc('enemy');
+}
+
+export function updateFogOfWar(state: GameState): void {
+  const w = state.mapWidth;
+  const h = state.mapHeight;
+  for (let i = 0; i < state.tiles.length; i++) {
+    state.tiles[i].visible = false;
+  }
+
+  const reveal = (cx: number, cy: number, radius: number) => {
+    const r2 = radius * radius;
+    const minX = Math.max(0, Math.floor(cx - radius));
+    const maxX = Math.min(w - 1, Math.ceil(cx + radius));
+    const minY = Math.max(0, Math.floor(cy - radius));
+    const maxY = Math.min(h - 1, Math.ceil(cy + radius));
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const dx = x + 0.5 - cx;
+        const dy = y + 0.5 - cy;
+        if (dx * dx + dy * dy <= r2) {
+          const tile = state.tiles[y * w + x];
+          tile.visible = true;
+          tile.explored = true;
+        }
+      }
+    }
+  };
+
+  for (const b of state.buildings) {
+    if (b.team === 'player') {
+      reveal(b.tileX + b.width * 0.5, b.tileY + b.height * 0.5, BUILDINGS[b.type].sight);
+    }
+  }
+  for (const u of state.units) {
+    if (u.team === 'player') {
+      reveal(u.x, u.y, UNITS[u.type].sight);
+    }
+  }
+  state.fogDirty = false;
+  state.minimapDirty = true;
+}
+
+export function canBuildBuilding(state: GameState, type: BuildingType, team: Team = 'player'): boolean {
+  const def = BUILDINGS[type];
+  if (def.techLevel > state.mission.techLevel) return false;
+  const house = team === 'player' ? state.playerHouse : state.mission.enemyHouse;
+  if (def.houses && !def.houses.includes(house)) return false;
+  const owned = state.buildings.filter((b) => b.team === team);
+  if (!owned.some((b) => b.type === 'conyard')) return false;
+  if (def.requires) {
+    for (const req of def.requires) {
+      if (!owned.some((b) => b.type === req)) return false;
+    }
+  }
+  return true;
+}
+
+export function canBuildUnit(state: GameState, type: UnitType, team: Team = 'player'): boolean {
+  const def = UNITS[type];
+  if (def.techLevel > state.mission.techLevel) return false;
+  const house = team === 'player' ? state.playerHouse : state.mission.enemyHouse;
+  if (def.houses && !def.houses.includes(house)) return false;
+  const owned = state.buildings.filter((b) => b.team === team);
+  if (!owned.some((b) => b.type === def.producer)) return false;
+  if (def.requires) {
+    for (const req of def.requires) {
+      if (!owned.some((b) => b.type === req)) return false;
+    }
+  }
+  return true;
+}
+
+export function canPlaceBuilding(
+  state: GameState,
+  type: BuildingType,
+  tileX: number,
+  tileY: number,
+  team: Team
+): boolean {
+  const def = BUILDINGS[type];
+  if (tileX < 0 || tileY < 0 || tileX + def.width > state.mapWidth || tileY + def.height > state.mapHeight) {
+    return false;
+  }
+
+  // Must be adjacent (within 2 tiles) to an existing friendly building or concrete
+  let nearFriendly = false;
+  for (let y = Math.max(0, tileY - 2); y < Math.min(state.mapHeight, tileY + def.height + 2); y++) {
+    for (let x = Math.max(0, tileX - 2); x < Math.min(state.mapWidth, tileX + def.width + 2); x++) {
+      const t = state.tiles[y * state.mapWidth + x];
+      if (t.concreteOwner === team) nearFriendly = true;
+      if (t.buildingId !== null) {
+        const b = state.buildings.find((bb) => bb.id === t.buildingId);
+        if (b && b.team === team) nearFriendly = true;
+      }
+    }
+  }
+  if (!nearFriendly) return false;
+
+  for (let y = tileY; y < tileY + def.height; y++) {
+    for (let x = tileX; x < tileX + def.width; x++) {
+      const tile = state.tiles[y * state.mapWidth + x];
+      if (tile.buildingId !== null) return false;
+      if (def.isSlab) {
+        if (tile.terrain !== 'rock') return false;
+      } else {
+        if (tile.terrain !== 'rock' && tile.terrain !== 'concrete') return false;
+      }
+      // Check no units standing on footprint (except for slabs)
+      if (!def.isSlab) {
+        for (const u of state.units) {
+          if (Math.floor(u.x) === x && Math.floor(u.y) === y) return false;
+        }
+      }
+    }
+  }
+
+  return true;
+}
+
+export function placeBuilding(
+  state: GameState,
+  type: BuildingType,
+  tileX: number,
+  tileY: number,
+  team: Team,
+  house: HouseId,
+  forceFullConcrete = false,
+  cb?: SimCallbacks
+): Building | null {
+  const def = BUILDINGS[type];
+  if (def.isSlab) {
+    for (let y = tileY; y < tileY + def.height; y++) {
+      for (let x = tileX; x < tileX + def.width; x++) {
+        const tile = state.tiles[y * state.mapWidth + x];
+        tile.terrain = 'concrete';
+        tile.concreteOwner = team;
+      }
+    }
+    state.minimapDirty = true;
+    cb?.onSound?.('build');
+    return null;
+  }
+
+  let concreteTiles = 0;
+  const totalTiles = def.width * def.height;
+  for (let y = tileY; y < tileY + def.height; y++) {
+    for (let x = tileX; x < tileX + def.width; x++) {
+      const tile = state.tiles[y * state.mapWidth + x];
+      if (forceFullConcrete) {
+        tile.terrain = 'concrete';
+        tile.concreteOwner = team;
+      }
+      if (tile.terrain === 'concrete') concreteTiles++;
+    }
+  }
+  const concreteRatio = concreteTiles / totalTiles;
+  // Classic Dune II mechanic: buildings on bare rock start at 50%..100% HP based on concrete coverage!
+  const startHp = Math.round(def.hp * (0.5 + 0.5 * concreteRatio));
+
+  const id = state.nextEntityId++;
+  const b: Building = {
+    id,
+    type,
+    team,
+    house,
+    tileX,
+    tileY,
+    width: def.width,
+    height: def.height,
+    hp: startHp,
+    maxHp: def.hp,
+    onConcreteRatio: concreteRatio,
+    turretAngle: team === 'player' ? Math.PI * 0.25 : -Math.PI * 0.75,
+    cooldown: 0,
+    repairing: false,
+    rallyX: Math.min(state.mapWidth - 1.5, tileX + def.width / 2),
+    rallyY: Math.min(state.mapHeight - 1.5, tileY + def.height + 1.2),
+    selected: false,
+    animPhase: Math.random() * 6,
+    dockedHarvesterId: null,
+    superweaponCooldown: type === 'palace' ? 40 : 0,
+    superweaponMaxCooldown: 75,
+  };
+
+  for (let y = tileY; y < tileY + def.height; y++) {
+    for (let x = tileX; x < tileX + def.width; x++) {
+      state.tiles[y * state.mapWidth + x].buildingId = id;
+    }
+  }
+
+  state.buildings.push(b);
+  state.fogDirty = true;
+  state.minimapDirty = true;
+  recalculateEconomy(state);
+  cb?.onSound?.('build');
+
+  // Building a Spice Refinery automatically delivers a free Harvester!
+  if (type === 'refinery') {
+    const h = spawnUnit(state, 'harvester', tileX + 1.5, Math.min(state.mapHeight - 1.5, tileY + def.height + 0.8), team, house);
+    h.order = 'harvest';
+    if (team === 'player') {
+      pushAlert(state, 'Rafinérie dokončena – Harvester nasazen do těžby!', 'success', h.x, h.y);
+    }
+  }
+
+  if (team === 'player' && concreteRatio < 1) {
+    pushAlert(state, `${def.name} postavena bez plného betonu (${Math.round(concreteRatio * 100)} % základů).`, 'warning', tileX + 1, tileY + 1);
+  }
+
+  return b;
+}
+
+export function spawnUnit(
+  state: GameState,
+  type: UnitType,
+  x: number,
+  y: number,
+  team: Team,
+  house: HouseId
+): Unit {
+  const def = UNITS[type];
+  const clampedX = Math.max(0.8, Math.min(state.mapWidth - 0.8, x));
+  const clampedY = Math.max(0.8, Math.min(state.mapHeight - 0.8, y));
+  const unit: Unit = {
+    id: state.nextEntityId++,
+    type,
+    team,
+    house,
+    originalTeam: team,
+    originalHouse: house,
+    deviatedTimer: 0,
+    x: clampedX,
+    y: clampedY,
+    vx: 0,
+    vy: 0,
+    angle: Math.PI * 0.5,
+    turretAngle: Math.PI * 0.5,
+    hp: def.hp,
+    maxHp: def.hp,
+    order: type === 'harvester' ? 'harvest' : 'idle',
+    targetX: clampedX,
+    targetY: clampedY,
+    targetEntityId: null,
+    path: [],
+    pathRecalcTimer: 0,
+    cooldown: 0,
+    spiceLoad: 0,
+    harvestTimer: 0,
+    unloadTimer: 0,
+    selected: false,
+    controlGroup: null,
+    trackTimer: 0,
+    stealth: type === 'saboteur',
+    stuckTimer: 0,
+    lastPosX: clampedX,
+    lastPosY: clampedY,
+  };
+  state.units.push(unit);
+  state.fogDirty = true;
+  return unit;
+}
+
+export function queueBuilding(state: GameState, type: BuildingType, cb?: SimCallbacks): boolean {
+  if (!canBuildBuilding(state, type, 'player')) return false;
+  const econ = state.playerEcon;
+  const def = BUILDINGS[type];
+  if (econ.readyBuilding === type) {
+    state.placingBuilding = type;
+    return true;
+  }
+  if (econ.buildingQueue.length >= 5) return false;
+  if (econ.credits < def.cost) {
+    pushAlert(state, 'Nedostatek kreditů!', 'warning');
+    cb?.onSound?.('alert');
+    return false;
+  }
+  econ.credits -= def.cost;
+  econ.buildingQueue.push({
+    kind: 'building',
+    type,
+    progress: 0,
+    totalTime: def.buildTime,
+    costPaid: def.cost,
+  });
+  cb?.onSound?.('select');
+  return true;
+}
+
+export function cancelBuildingQueue(state: GameState, type: BuildingType): void {
+  const econ = state.playerEcon;
+  if (econ.readyBuilding === type) {
+    econ.credits += BUILDINGS[type].cost;
+    econ.readyBuilding = null;
+    if (state.placingBuilding === type) state.placingBuilding = null;
+    return;
+  }
+  let idx = -1;
+  for (let i = econ.buildingQueue.length - 1; i >= 0; i--) {
+    if (econ.buildingQueue[i].type === type) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx >= 0) {
+    const [removed] = econ.buildingQueue.splice(idx, 1);
+    econ.credits += removed.costPaid;
+  }
+}
+
+export function queueUnit(state: GameState, type: UnitType, cb?: SimCallbacks): boolean {
+  if (!canBuildUnit(state, type, 'player')) return false;
+  const def = UNITS[type];
+  const econ = state.playerEcon;
+  const lane =
+    def.producer === 'barracks' ? 'infantry' : def.producer === 'light_factory' ? 'light' : 'heavy';
+  const queue = econ.unitQueues[lane];
+  if (queue.length >= 9) return false;
+  if (econ.credits < def.cost) {
+    pushAlert(state, 'Nedostatek kreditů!', 'warning');
+    cb?.onSound?.('alert');
+    return false;
+  }
+  econ.credits -= def.cost;
+  queue.push({
+    kind: 'unit',
+    type,
+    progress: 0,
+    totalTime: def.buildTime,
+    costPaid: def.cost,
+  });
+  cb?.onSound?.('select');
+  return true;
+}
+
+export function cancelUnitQueue(state: GameState, type: UnitType): void {
+  const def = UNITS[type];
+  const lane =
+    def.producer === 'barracks' ? 'infantry' : def.producer === 'light_factory' ? 'light' : 'heavy';
+  const queue = state.playerEcon.unitQueues[lane];
+  let idx = -1;
+  for (let i = queue.length - 1; i >= 0; i--) {
+    if (queue[i].type === type) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx >= 0) {
+    const [removed] = queue.splice(idx, 1);
+    state.playerEcon.credits += removed.costPaid;
+  }
+}
+
+export function deployMcv(state: GameState, unit: Unit, cb?: SimCallbacks): boolean {
+  if (unit.type !== 'mcv') return false;
+  const tx = Math.floor(unit.x) - 1;
+  const ty = Math.floor(unit.y) - 1;
+  // Temporarily allow placing ConYard on any 2x2 rock/concrete without needing nearby building
+  for (let y = ty; y < ty + 2; y++) {
+    for (let x = tx; x < tx + 2; x++) {
+      if (x < 0 || y < 0 || x >= state.mapWidth || y >= state.mapHeight) return false;
+      const t = state.tiles[y * state.mapWidth + x];
+      if (t.buildingId !== null || (t.terrain !== 'rock' && t.terrain !== 'concrete')) {
+        pushAlert(state, 'MCV lze rozložit pouze na volné 2×2 skalní ploše!', 'warning', unit.x, unit.y);
+        return false;
+      }
+    }
+  }
+  state.units = state.units.filter((u) => u.id !== unit.id);
+  placeBuilding(state, 'conyard', tx, ty, unit.team, unit.house, true, cb);
+  pushAlert(state, 'Nový Stavební dvůr byl rozložen!', 'success', tx + 1, ty + 1);
+  return true;
+}
+
+export function selfDestructDevastator(state: GameState, unit: Unit, cb?: SimCallbacks): void {
+  if (unit.type !== 'devastator') return;
+  spawnExplosion(state, unit.x, unit.y, 2.8, 320, unit.team, cb);
+  unit.hp = 0;
+}
+
+export function triggerSuperweapon(
+  state: GameState,
+  targetX: number,
+  targetY: number,
+  cb?: SimCallbacks
+): boolean {
+  const palace = state.buildings.find(
+    (b) => b.team === 'player' && b.type === 'palace' && b.superweaponCooldown <= 0
+  );
+  if (!palace) return false;
+  palace.superweaponCooldown = palace.superweaponMaxCooldown;
+  state.superweaponTargetMode = false;
+  state.markers.push({ x: targetX, y: targetY, kind: 'superweapon', age: 0, maxAge: 2.2 });
+
+  if (state.playerHouse === 'atreides') {
+    for (let i = 0; i < 5; i++) {
+      const angle = (i / 5) * Math.PI * 2;
+      const fx = targetX + Math.cos(angle) * 1.1;
+      const fy = targetY + Math.sin(angle) * 1.1;
+      const f = spawnUnit(state, 'fremen', fx, fy, 'player', 'atreides');
+      f.order = 'attack_move';
+      f.targetX = targetX;
+      f.targetY = targetY;
+      spawnBurst(state, fx, fy, '#6fb0ff', 8, 'dust');
+    }
+    pushAlert(state, 'Oddíl Fremenů byl vysazen do boje!', 'success', targetX, targetY);
+    cb?.onSound?.('ready');
+  } else if (state.playerHouse === 'harkonnen') {
+    // Launch Death Hand missile from Palace to target!
+    const px = palace.tileX + palace.width * 0.5;
+    const py = palace.tileY + palace.height * 0.5;
+    const dx = targetX - px;
+    const dy = targetY - py;
+    const dist = Math.hypot(dx, dy) || 1;
+    const speed = 13;
+    state.projectiles.push({
+      id: state.nextEntityId++,
+      weapon: 'missile',
+      team: 'player',
+      house: 'harkonnen',
+      x: px,
+      y: py,
+      startX: px,
+      startY: py,
+      targetX,
+      targetY,
+      targetEntityId: null,
+      vx: (dx / dist) * speed,
+      vy: (dy / dist) * speed,
+      speed,
+      age: 0,
+      maxAge: dist / speed + 0.15,
+    });
+    // Mark as mega death-hand via special splash in missile handler (handled by huge distance/house or custom check)
+    // Better: spawn 3 staggered Death Hand missiles for dramatic carpet strike!
+    for (let i = 0; i < 3; i++) {
+      const ox = targetX + (Math.random() - 0.5) * 3.0;
+      const oy = targetY + (Math.random() - 0.5) * 3.0;
+      const ddx = ox - px;
+      const ddy = oy - py;
+      const dd = Math.hypot(ddx, ddy) || 1;
+      state.projectiles.push({
+        id: state.nextEntityId++,
+        weapon: 'plasma',
+        team: 'player',
+        house: 'harkonnen',
+        x: px,
+        y: py,
+        startX: px,
+        startY: py,
+        targetX: ox,
+        targetY: oy,
+        targetEntityId: null,
+        vx: (ddx / dd) * (12 + i * 1.1),
+        vy: (ddy / dd) * (12 + i * 1.1),
+        speed: 12 + i * 1.1,
+        age: 0,
+        maxAge: dd / (12 + i * 1.1),
+      });
+    }
+    pushAlert(state, 'Balistická střela Death Hand odpálena!', 'danger', targetX, targetY);
+    cb?.onSound?.('big_explosion');
+  } else if (state.playerHouse === 'ordos') {
+    const sx = palace.tileX + palace.width * 0.5;
+    const sy = palace.tileY + palace.height + 0.8;
+    const sab = spawnUnit(state, 'saboteur', sx, sy, 'player', 'ordos');
+    sab.order = 'attack_move';
+    sab.targetX = targetX;
+    sab.targetY = targetY;
+    pushAlert(state, 'Sabotér rodu Ordos vyráží k cíli!', 'success', sx, sy);
+    cb?.onSound?.('ready');
+  }
+  return true;
+}
+
+export function sellBuilding(state: GameState, building: Building, cb?: SimCallbacks): void {
+  if (building.team !== 'player') return;
+  const def = BUILDINGS[building.type];
+  const refund = Math.round(def.cost * 0.5 * (building.hp / building.maxHp));
+  state.playerEcon.credits += refund;
+  removeBuilding(state, building);
+  pushAlert(state, `Budova ${def.name} prodána (+${refund} kr.).`, 'info');
+  cb?.onSound?.('select');
+}
+
+function removeBuilding(state: GameState, b: Building): void {
+  for (let y = b.tileY; y < b.tileY + b.height; y++) {
+    for (let x = b.tileX; x < b.tileX + b.width; x++) {
+      const tile = state.tiles[y * state.mapWidth + x];
+      if (tile.buildingId === b.id) tile.buildingId = null;
+    }
+  }
+  state.buildings = state.buildings.filter((item) => item.id !== b.id);
+  state.fogDirty = true;
+  state.minimapDirty = true;
+  recalculateEconomy(state);
+}
+
+export function stepSimulation(state: GameState, rawDt: number, cb?: SimCallbacks): void {
+  if (state.paused || state.status !== 'playing') return;
+  const dt = Math.min(0.05, rawDt) * state.gameSpeed;
+  state.time += dt;
+  if (state.screenShake > 0) state.screenShake = Math.max(0, state.screenShake - dt * 20);
+
+  // Smooth rolling credits display
+  const diff = state.playerEcon.credits - state.playerEcon.displayCredits;
+  if (Math.abs(diff) > 0.5) {
+    state.playerEcon.displayCredits += diff * Math.min(1, dt * 10);
+  } else {
+    state.playerEcon.displayCredits = state.playerEcon.credits;
+  }
+
+  recalculateEconomy(state);
+  updateProduction(state, dt, cb);
+  updateBuildings(state, dt, cb);
+  updateUnits(state, dt, cb);
+  updateProjectiles(state, dt, cb);
+  updateSandworms(state, dt, cb);
+  updateParticlesAndDecals(state, dt);
+  updateEnemyAI(state, dt);
+
+  if (state.fogDirty || Math.floor((state.time - dt) * 4) !== Math.floor(state.time * 4)) {
+    updateFogOfWar(state);
+  }
+
+  checkWinLoss(state, cb);
+}
+
+function updateProduction(state: GameState, dt: number, cb?: SimCallbacks): void {
+  const econ = state.playerEcon;
+  const lowPower = econ.powerProduced < econ.powerConsumed;
+  const speedMult = lowPower ? 0.5 : 1.0;
+
+  // Building queue (only advances if no building is waiting to be placed)
+  if (!econ.readyBuilding && econ.buildingQueue.length > 0) {
+    const hasConyard = state.buildings.some((b) => b.team === 'player' && b.type === 'conyard');
+    if (hasConyard) {
+      const item = econ.buildingQueue[0];
+      item.progress += (dt * speedMult) / item.totalTime;
+      if (item.progress >= 1) {
+        econ.buildingQueue.shift();
+        econ.readyBuilding = item.type as BuildingType;
+        pushAlert(state, `Stavba připravena: ${BUILDINGS[econ.readyBuilding].name}`, 'success');
+        cb?.onSound?.('ready');
+      }
+    }
+  }
+
+  // Unit queues (independent per factory type!)
+  const lanes: Array<{ lane: 'infantry' | 'light' | 'heavy'; producer: BuildingType }> = [
+    { lane: 'infantry', producer: 'barracks' },
+    { lane: 'light', producer: 'light_factory' },
+    { lane: 'heavy', producer: 'heavy_factory' },
+  ];
+
+  for (const { lane, producer } of lanes) {
+    const queue = econ.unitQueues[lane];
+    if (queue.length === 0) continue;
+    const factories = state.buildings.filter((b) => b.team === 'player' && b.type === producer);
+    if (factories.length === 0) continue;
+    // Multiple factories speed up production slightly!
+    const factoryBonus = 1 + (factories.length - 1) * 0.4;
+    const item = queue[0];
+    item.progress += (dt * speedMult * factoryBonus) / item.totalTime;
+    if (item.progress >= 1) {
+      queue.shift();
+      const factory = factories[0];
+      const uType = item.type as UnitType;
+      const sx = factory.tileX + factory.width * 0.5;
+      const sy = Math.min(state.mapHeight - 1.2, factory.tileY + factory.height + 0.7);
+      const u = spawnUnit(state, uType, sx, sy, 'player', state.playerHouse);
+      if (uType === 'harvester') {
+        u.order = 'harvest';
+      } else {
+        u.order = 'attack_move';
+        u.targetX = factory.rallyX + (Math.random() - 0.5) * 1.4;
+        u.targetY = factory.rallyY + (Math.random() - 0.5) * 1.4;
+      }
+      pushAlert(state, `Jednotka připravena: ${UNITS[uType].name}`, 'info', u.x, u.y);
+      cb?.onSound?.('ready');
+    }
+  }
+}
+
+function updateBuildings(state: GameState, dt: number, cb?: SimCallbacks): void {
+  const toDestroy: Building[] = [];
+
+  for (const b of state.buildings) {
+    b.animPhase += dt;
+    const def = BUILDINGS[b.type];
+    const econ = b.team === 'player' ? state.playerEcon : state.enemyEcon;
+    const lowPower = econ.powerProduced < econ.powerConsumed;
+
+    // Repairing building
+    if (b.repairing && b.hp < b.maxHp) {
+      const repairRate = 28 * dt;
+      const repairCost = repairRate * 0.35;
+      if (econ.credits >= repairCost) {
+        econ.credits -= repairCost;
+        b.hp = Math.min(b.maxHp, b.hp + repairRate);
+        if (b.hp >= b.maxHp) b.repairing = false;
+      } else {
+        b.repairing = false;
+      }
+    }
+
+    // Palace superweapon cooldown
+    if (b.type === 'palace' && b.superweaponCooldown > 0 && !lowPower) {
+      const wasCooling = b.superweaponCooldown > 0;
+      b.superweaponCooldown = Math.max(0, b.superweaponCooldown - dt);
+      if (wasCooling && b.superweaponCooldown === 0 && b.team === 'player') {
+        pushAlert(
+          state,
+          `Superzbraň připravena: ${HOUSES[state.playerHouse].superweaponName}!`,
+          'success',
+          b.tileX + 1.5,
+          b.tileY + 1.5
+        );
+        cb?.onSound?.('ready');
+      }
+    }
+
+    // Smoke when heavily damaged
+    if (b.hp < b.maxHp * 0.45 && Math.random() < dt * 4) {
+      state.particles.push({
+        x: b.tileX + Math.random() * b.width,
+        y: b.tileY + Math.random() * b.height,
+        vx: (Math.random() - 0.5) * 0.3,
+        vy: -0.6 - Math.random() * 0.4,
+        size: 0.18,
+        maxSize: 0.65,
+        alpha: 0.7,
+        color: b.hp < b.maxHp * 0.25 ? '#ff6a26' : '#4a4540',
+        age: 0,
+        maxAge: 1.1,
+        kind: 'smoke',
+      });
+    }
+
+    // Repair Pad heals nearby friendly damaged vehicles
+    if (b.type === 'repair_pad' && !lowPower) {
+      const cx = b.tileX + b.width * 0.5;
+      const cy = b.tileY + b.height * 0.5;
+      for (const u of state.units) {
+        if (u.team !== b.team || UNITS[u.type].isInfantry || u.hp >= u.maxHp) continue;
+        if (Math.hypot(u.x - cx, u.y - cy) < 2.2) {
+          const heal = 35 * dt;
+          const cost = heal * 0.25;
+          if (econ.credits >= cost) {
+            econ.credits -= cost;
+            u.hp = Math.min(u.maxHp, u.hp + heal);
+            if (Math.random() < dt * 8) {
+              spawnBurst(state, u.x, u.y, '#70f5ff', 1, 'spark');
+            }
+          }
+        }
+      }
+    }
+
+    // Defensive turrets fire at enemies in range
+    if (def.weapon) {
+      if (b.cooldown > 0) b.cooldown -= dt;
+      if (def.requiresPowerToFire && lowPower) continue;
+      const wDef = WEAPONS[def.weapon];
+      const cx = b.tileX + b.width * 0.5;
+      const cy = b.tileY + b.height * 0.5;
+
+      let bestTarget: Unit | null = null;
+      let bestDist = wDef.range;
+      for (const u of state.units) {
+        if (u.team === b.team || u.hp <= 0) continue;
+        const d = Math.hypot(u.x - cx, u.y - cy);
+        if (d <= bestDist) {
+          bestDist = d;
+          bestTarget = u;
+        }
+      }
+      if (bestTarget) {
+        const desired = Math.atan2(bestTarget.y - cy, bestTarget.x - cx);
+        b.turretAngle = rotateTowards(b.turretAngle, desired, 6.5 * dt);
+        if (b.cooldown <= 0 && Math.abs(normalizeAngle(desired - b.turretAngle)) < 0.35) {
+          fireWeapon(state, def.weapon, b.team, b.house, cx, cy, bestTarget.x, bestTarget.y, bestTarget.id, cb);
+          b.cooldown = wDef.cooldown;
+        }
+      }
+    }
+
+    if (b.hp <= 0) toDestroy.push(b);
+  }
+
+  for (const b of toDestroy) {
+    const cx = b.tileX + b.width * 0.5;
+    const cy = b.tileY + b.height * 0.5;
+    spawnExplosion(state, cx, cy, 2.0, 0, b.team, cb);
+    if (b.team === 'enemy') {
+      state.stats.buildingsDestroyed++;
+    } else {
+      pushAlert(state, `Budova ${BUILDINGS[b.type].name} byla zničena!`, 'danger', cx, cy);
+    }
+    removeBuilding(state, b);
+  }
+}
+
+function updateUnits(state: GameState, dt: number, cb?: SimCallbacks): void {
+  const deadUnits: Unit[] = [];
+
+  for (const u of state.units) {
+    if (u.hp <= 0) {
+      deadUnits.push(u);
+      continue;
+    }
+
+    const def = UNITS[u.type];
+    if (u.cooldown > 0) u.cooldown -= dt;
+    if (u.pathRecalcTimer > 0) u.pathRecalcTimer -= dt;
+
+    // Deviator mind-control timer countdown
+    if (u.deviatedTimer > 0) {
+      u.deviatedTimer -= dt;
+      if (u.deviatedTimer <= 0) {
+        u.team = u.originalTeam;
+        u.house = u.originalHouse;
+        u.selected = false;
+        u.order = 'idle';
+        u.targetEntityId = null;
+      }
+    }
+
+    // Harvester autonomous logic
+    if (u.type === 'harvester') {
+      updateHarvester(state, u, dt, cb);
+    } else if (u.order === 'repair') {
+      updateRepairOrder(state, u);
+    } else {
+      updateCombatUnit(state, u, dt, cb);
+    }
+
+    // Movement along path with smooth steering & unit separation
+    moveUnit(state, u, dt);
+  }
+
+  for (const u of deadUnits) {
+    const def = UNITS[u.type];
+    spawnExplosion(state, u.x, u.y, def.isInfantry ? 0.5 : 1.15, 0, u.team, cb);
+    if (u.originalTeam === 'player') {
+      state.stats.unitsLost++;
+    } else {
+      state.stats.unitsDestroyed++;
+    }
+  }
+  if (deadUnits.length > 0) {
+    const deadIds = new Set(deadUnits.map((d) => d.id));
+    state.units = state.units.filter((u) => !deadIds.has(u.id));
+    state.fogDirty = true;
+  }
+}
+
+function updateHarvester(state: GameState, u: Unit, dt: number, cb?: SimCallbacks): void {
+  const capacity = UNITS.harvester.harvesterCapacity ?? 700;
+  const w = state.mapWidth;
+  const tx = Math.max(0, Math.min(w - 1, Math.floor(u.x)));
+  const ty = Math.max(0, Math.min(state.mapHeight - 1, Math.floor(u.y)));
+  const tile = state.tiles[ty * w + tx];
+
+  if (u.order === 'harvest' || u.order === 'idle') {
+    if (u.spiceLoad >= capacity) {
+      u.order = 'return_spice';
+      u.path = [];
+      return;
+    }
+
+    // Standing on spice? Harvest!
+    if (tile.spice > 0 && (tile.terrain === 'spice_thin' || tile.terrain === 'spice_thick')) {
+      u.path = [];
+      u.harvestTimer += dt;
+      const take = Math.min(tile.spice, 52 * dt, capacity - u.spiceLoad);
+      tile.spice -= take * 0.45;
+      u.spiceLoad += take;
+
+      if (Math.random() < dt * 7) {
+        state.particles.push({
+          x: u.x + (Math.random() - 0.5) * 0.5,
+          y: u.y + (Math.random() - 0.5) * 0.5,
+          vx: (Math.random() - 0.5) * 0.6,
+          vy: -0.7 - Math.random() * 0.5,
+          size: 0.14,
+          maxSize: 0.25,
+          alpha: 0.9,
+          color: '#ff8a24',
+          age: 0,
+          maxAge: 0.5,
+          kind: 'spice',
+        });
+      }
+
+      if (tile.spice <= 0.5) {
+        tile.spice = 0;
+        tile.terrain = 'sand';
+        state.minimapDirty = true;
+      } else if (tile.spice < 45 && tile.terrain === 'spice_thick') {
+        tile.terrain = 'spice_thin';
+        state.minimapDirty = true;
+      }
+      return;
+    }
+
+    // Find nearest spice tile if no path
+    if (u.path.length === 0 && u.pathRecalcTimer <= 0) {
+      let bestX = -1;
+      let bestY = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < state.tiles.length; i++) {
+        const t = state.tiles[i];
+        if (t.spice > 0 && t.buildingId === null) {
+          const d = Math.hypot(t.x + 0.5 - u.x, t.y + 0.5 - u.y);
+          if (d < bestDist) {
+            bestDist = d;
+            bestX = t.x + 0.5;
+            bestY = t.y + 0.5;
+          }
+        }
+      }
+      if (bestX >= 0) {
+        u.targetX = bestX;
+        u.targetY = bestY;
+        u.path = findPath(state, u.x, u.y, bestX, bestY, false);
+        u.pathRecalcTimer = 1.2;
+      } else if (u.spiceLoad > 0) {
+        u.order = 'return_spice';
+      }
+    }
+  } else if (u.order === 'return_spice') {
+    const refineries = state.buildings.filter((b) => b.team === u.team && b.type === 'refinery');
+    if (refineries.length === 0) {
+      u.order = 'idle';
+      return;
+    }
+    let nearest = refineries[0];
+    let bestD = Infinity;
+    for (const r of refineries) {
+      const d = Math.hypot(r.tileX + 1.5 - u.x, r.tileY + r.height + 0.5 - u.y);
+      if (d < bestD) {
+        bestD = d;
+        nearest = r;
+      }
+    }
+    const dockX = nearest.tileX + 1.5;
+    const dockY = Math.min(state.mapHeight - 0.8, nearest.tileY + nearest.height + 0.65);
+
+    if (Math.hypot(u.x - dockX, u.y - dockY) < 1.35) {
+      u.path = [];
+      const econ = u.team === 'player' ? state.playerEcon : state.enemyEcon;
+      const unload = Math.min(u.spiceLoad, 240 * dt);
+      u.spiceLoad -= unload;
+      const headroom = Math.max(0, econ.spiceCapacity - econ.credits);
+      const gained = Math.min(unload, headroom);
+      econ.credits += gained;
+      if (u.team === 'player') {
+        state.stats.spiceHarvested += gained;
+        if (headroom <= 1 && unload > 0) {
+          pushAlert(state, 'Sklady koření jsou plné! Postavte Silo na koření.', 'warning');
+          cb?.onSound?.('alert');
+        }
+      }
+      if (u.spiceLoad <= 1) {
+        u.spiceLoad = 0;
+        u.order = 'harvest';
+      }
+    } else if (u.path.length === 0 && u.pathRecalcTimer <= 0) {
+      u.targetX = dockX;
+      u.targetY = dockY;
+      u.path = findPath(state, u.x, u.y, dockX, dockY, false);
+      u.pathRecalcTimer = 1.2;
+    }
+  }
+}
+
+function updateRepairOrder(state: GameState, u: Unit): void {
+  const pad = state.buildings.find((b) => b.team === u.team && b.type === 'repair_pad');
+  if (!pad || u.hp >= u.maxHp) {
+    u.order = 'idle';
+    return;
+  }
+  const cx = pad.tileX + pad.width * 0.5;
+  const cy = Math.min(state.mapHeight - 0.8, pad.tileY + pad.height + 0.5);
+  if (Math.hypot(u.x - cx, u.y - cy) > 1.5 && u.path.length === 0 && u.pathRecalcTimer <= 0) {
+    u.path = findPath(state, u.x, u.y, cx, cy, false);
+    u.pathRecalcTimer = 1.2;
+  }
+}
+
+function findEntityById(
+  state: GameState,
+  id: number | null
+): { kind: 'unit'; entity: Unit; x: number; y: number; team: Team } | { kind: 'building'; entity: Building; x: number; y: number; team: Team } | null {
+  if (id === null) return null;
+  const u = state.units.find((item) => item.id === id && item.hp > 0);
+  if (u) return { kind: 'unit', entity: u, x: u.x, y: u.y, team: u.team };
+  const b = state.buildings.find((item) => item.id === id && item.hp > 0);
+  if (b) {
+    return {
+      kind: 'building',
+      entity: b,
+      x: b.tileX + b.width * 0.5,
+      y: b.tileY + b.height * 0.5,
+      team: b.team,
+    };
+  }
+  return null;
+}
+
+function findNearestEnemyForUnit(
+  state: GameState,
+  u: Unit,
+  searchRange: number
+): { id: number; x: number; y: number; dist: number; isBuilding: boolean } | null {
+  let best: { id: number; x: number; y: number; dist: number; isBuilding: boolean } | null = null;
+
+  // Saboteur prioritizes enemy buildings
+  if (u.type !== 'saboteur') {
+    for (const other of state.units) {
+      if (other.team === u.team || other.hp <= 0) continue;
+      if (other.stealth && Math.hypot(other.x - u.x, other.y - u.y) > 2.6) continue;
+      const d = Math.hypot(other.x - u.x, other.y - u.y);
+      if (d <= searchRange && (!best || d < best.dist)) {
+        best = { id: other.id, x: other.x, y: other.y, dist: d, isBuilding: false };
+      }
+    }
+  }
+
+  for (const b of state.buildings) {
+    if (b.team === u.team || b.hp <= 0) continue;
+    const bx = b.tileX + b.width * 0.5;
+    const by = b.tileY + b.height * 0.5;
+    const d = Math.max(0, Math.hypot(bx - u.x, by - u.y) - Math.max(b.width, b.height) * 0.42);
+    // Slightly prefer combat units over buildings unless closer or saboteur
+    const score = u.type === 'saboteur' ? d * 0.5 : d + 0.8;
+    if (d <= searchRange && (!best || score < best.dist)) {
+      best = { id: b.id, x: bx, y: by, dist: d, isBuilding: true };
+    }
+  }
+
+  return best;
+}
+
+function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbacks): void {
+  const def = UNITS[u.type];
+  if (!def.weapon) {
+    if (u.order === 'move' && u.path.length === 0 && Math.hypot(u.targetX - u.x, u.targetY - u.y) > 0.8 && u.pathRecalcTimer <= 0) {
+      u.path = findPath(state, u.x, u.y, u.targetX, u.targetY, !!def.isInfantry);
+      u.pathRecalcTimer = 1.0;
+    }
+    return;
+  }
+
+  const wDef = WEAPONS[def.weapon];
+  let target = findEntityById(state, u.targetEntityId);
+  if (target && target.team === u.team) {
+    u.targetEntityId = null;
+    target = null;
+  }
+
+  // Acquire target automatically if idle, guard, or attack-moving
+  if (!target && (u.order === 'idle' || u.order === 'guard' || u.order === 'attack_move')) {
+    const aquireRange = u.order === 'attack_move' ? Math.max(wDef.range + 2.5, def.sight) : wDef.range + 1.5;
+    const found = findNearestEnemyForUnit(state, u, aquireRange);
+    if (found) {
+      u.targetEntityId = found.id;
+      target = findEntityById(state, found.id);
+    }
+  }
+
+  if (target) {
+    const extraR = target.kind === 'building' ? Math.max(target.entity.width, target.entity.height) * 0.45 : 0;
+    const dist = Math.hypot(target.x - u.x, target.y - u.y) - extraR;
+
+    if (dist <= wDef.range) {
+      // Saboteur detonates on contact!
+      if (u.type === 'saboteur') {
+        spawnExplosion(state, target.x, target.y, 2.0, wDef.damage, u.team, cb);
+        u.hp = 0;
+        return;
+      }
+
+      // Stop moving when engaging (except pure move order)
+      if (u.order !== 'move') {
+        u.path = [];
+      }
+
+      const aimAngle = Math.atan2(target.y - u.y, target.x - u.x);
+      if (def.hasTurret) {
+        u.turretAngle = rotateTowards(u.turretAngle, aimAngle, 6.5 * dt);
+      } else {
+        u.angle = rotateTowards(u.angle, aimAngle, def.turnSpeed * dt);
+        u.turretAngle = u.angle;
+      }
+
+      const facingAngle = def.hasTurret ? u.turretAngle : u.angle;
+      if (u.cooldown <= 0 && Math.abs(normalizeAngle(aimAngle - facingAngle)) < 0.35) {
+        const bursts = wDef.burst ?? 1;
+        for (let i = 0; i < bursts; i++) {
+          const spread = bursts > 1 ? (i - 0.5) * 0.25 : 0;
+          const perpX = -Math.sin(facingAngle) * spread;
+          const perpY = Math.cos(facingAngle) * spread;
+          fireWeapon(
+            state,
+            def.weapon,
+            u.team,
+            u.house,
+            u.x + Math.cos(facingAngle) * 0.35 + perpX,
+            u.y + Math.sin(facingAngle) * 0.35 + perpY,
+            target.x + (Math.random() - 0.5) * 0.2,
+            target.y + (Math.random() - 0.5) * 0.2,
+            target.entity.id,
+            cb
+          );
+        }
+        u.cooldown = wDef.cooldown;
+      }
+      return;
+    } else if (u.order === 'attack' || u.order === 'attack_move') {
+      // Chase target
+      if (u.pathRecalcTimer <= 0) {
+        u.path = findPath(
+          state,
+          u.x,
+          u.y,
+          target.x,
+          target.y,
+          !!def.isInfantry,
+          target.kind === 'building' ? target.entity.id : null
+        );
+        u.pathRecalcTimer = 0.85;
+      }
+      return;
+    } else {
+      // Target moved out of idle range
+      u.targetEntityId = null;
+    }
+  } else if (u.order === 'attack') {
+    u.order = 'idle';
+  }
+
+  // Continue moving to destination for move or attack_move
+  if ((u.order === 'move' || u.order === 'attack_move') && Math.hypot(u.targetX - u.x, u.targetY - u.y) > 0.7) {
+    if (u.path.length === 0 && u.pathRecalcTimer <= 0) {
+      u.path = findPath(state, u.x, u.y, u.targetX, u.targetY, !!def.isInfantry);
+      u.pathRecalcTimer = 1.0;
+    }
+  } else if (u.order === 'move' || u.order === 'attack_move') {
+    u.path = [];
+    u.order = 'idle';
+  }
+}
+
+function moveUnit(state: GameState, u: Unit, dt: number): void {
+  const def = UNITS[u.type];
+  let desiredVx = 0;
+  let desiredVy = 0;
+
+  if (u.path.length > 0) {
+    const wp = u.path[0];
+    const dx = wp.x - u.x;
+    const dy = wp.y - u.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 0.28) {
+      u.path.shift();
+    } else {
+      const tile = state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)];
+      const terrainMult = tile ? getTerrainSpeedMultiplier(tile.terrain, !!def.isInfantry) : 1;
+      const spd = def.speed * terrainMult;
+      const targetAngle = Math.atan2(dy, dx);
+      u.angle = rotateTowards(u.angle, targetAngle, def.turnSpeed * dt);
+      if (!def.hasTurret || u.targetEntityId === null) {
+        u.turretAngle = rotateTowards(u.turretAngle, u.angle, 4.5 * dt);
+      }
+      const alignFactor = Math.max(0.25, Math.cos(normalizeAngle(targetAngle - u.angle)));
+      desiredVx = (dx / dist) * spd * alignFactor;
+      desiredVy = (dy / dist) * spd * alignFactor;
+    }
+  }
+
+  // Soft separation from neighboring units so armies form crisp formations
+  let sepX = 0;
+  let sepY = 0;
+  for (const other of state.units) {
+    if (other.id === u.id) continue;
+    const dx = u.x - other.x;
+    const dy = u.y - other.y;
+    const minDist = def.radius + UNITS[other.type].radius + 0.08;
+    const d2 = dx * dx + dy * dy;
+    if (d2 > 0.0001 && d2 < minDist * minDist) {
+      const d = Math.sqrt(d2);
+      const push = (minDist - d) / minDist;
+      sepX += (dx / d) * push * 2.4;
+      sepY += (dy / d) * push * 2.4;
+    }
+  }
+
+  const nextX = Math.max(0.5, Math.min(state.mapWidth - 0.5, u.x + (desiredVx + sepX) * dt));
+  const nextY = Math.max(0.5, Math.min(state.mapHeight - 0.5, u.y + (desiredVy + sepY) * dt));
+
+  const nextTile = state.tiles[Math.floor(nextY) * state.mapWidth + Math.floor(nextX)];
+  const blocked =
+    !nextTile ||
+    nextTile.buildingId !== null ||
+    (!def.isInfantry && nextTile.terrain === 'mountain');
+
+  if (!blocked) {
+    u.vx = (nextX - u.x) / Math.max(0.001, dt);
+    u.vy = (nextY - u.y) / Math.max(0.001, dt);
+    u.x = nextX;
+    u.y = nextY;
+  } else {
+    // Try sliding on one axis
+    const txTile = state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(nextX)];
+    const tyTile = state.tiles[Math.floor(nextY) * state.mapWidth + Math.floor(u.x)];
+    if (txTile && txTile.buildingId === null && (def.isInfantry || txTile.terrain !== 'mountain')) {
+      u.x = nextX;
+    } else if (tyTile && tyTile.buildingId === null && (def.isInfantry || tyTile.terrain !== 'mountain')) {
+      u.y = nextY;
+    }
+  }
+
+  // Tank tracks & sand dust particles when moving on sand
+  const movedSpeed = Math.hypot(desiredVx, desiredVy);
+  if (!def.isInfantry && movedSpeed > 0.4) {
+    u.trackTimer += dt * movedSpeed;
+    if (u.trackTimer > 0.55) {
+      u.trackTimer = 0;
+      const curTile = state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)];
+      if (curTile && (curTile.terrain === 'sand' || curTile.terrain === 'dunes' || curTile.terrain === 'spice_thin' || curTile.terrain === 'spice_thick')) {
+        state.decals.push({
+          x: u.x,
+          y: u.y,
+          angle: u.angle,
+          kind: 'track',
+          age: 0,
+          maxAge: 14,
+          size: def.radius * 1.4,
+        });
+        state.particles.push({
+          x: u.x - Math.cos(u.angle) * 0.3,
+          y: u.y - Math.sin(u.angle) * 0.3,
+          vx: (Math.random() - 0.5) * 0.3,
+          vy: (Math.random() - 0.5) * 0.3,
+          size: 0.14,
+          maxSize: 0.42,
+          alpha: 0.45,
+          color: '#d9b478',
+          age: 0,
+          maxAge: 0.65,
+          kind: 'dust',
+        });
+      }
+    }
+  }
+}
+
+function fireWeapon(
+  state: GameState,
+  weapon: WeaponType,
+  team: Team,
+  house: HouseId,
+  x: number,
+  y: number,
+  targetX: number,
+  targetY: number,
+  targetEntityId: number | null,
+  cb?: SimCallbacks
+): void {
+  const wDef = WEAPONS[weapon];
+  const dx = targetX - x;
+  const dy = targetY - y;
+  const dist = Math.hypot(dx, dy) || 0.1;
+  const maxAge = wDef.lineEffect ? wDef.range / wDef.projectileSpeed : Math.min(3.5, dist / wDef.projectileSpeed + 0.25);
+
+  const proj: Projectile = {
+    id: state.nextEntityId++,
+    weapon,
+    team,
+    house,
+    x,
+    y,
+    startX: x,
+    startY: y,
+    targetX,
+    targetY,
+    targetEntityId,
+    vx: (dx / dist) * wDef.projectileSpeed,
+    vy: (dy / dist) * wDef.projectileSpeed,
+    speed: wDef.projectileSpeed,
+    age: 0,
+    maxAge,
+    hitIds: wDef.lineEffect ? new Set<number>() : undefined,
+  };
+  state.projectiles.push(proj);
+
+  // Muzzle flash particle
+  state.particles.push({
+    x,
+    y,
+    vx: 0,
+    vy: 0,
+    size: 0.22,
+    maxSize: 0.4,
+    alpha: 0.95,
+    color: wDef.color,
+    age: 0,
+    maxAge: 0.12,
+    kind: 'spark',
+  });
+
+  cb?.onSound?.(wDef.sound);
+}
+
+function updateProjectiles(state: GameState, dt: number, cb?: SimCallbacks): void {
+  const active: Projectile[] = [];
+
+  for (const p of state.projectiles) {
+    const wDef = WEAPONS[p.weapon];
+    p.age += dt;
+
+    // Homing missiles gently track moving target
+    if (wDef.homing && p.targetEntityId !== null) {
+      const target = findEntityById(state, p.targetEntityId);
+      if (target) {
+        p.targetX = target.x;
+        p.targetY = target.y;
+        const dx = target.x - p.x;
+        const dy = target.y - p.y;
+        const d = Math.hypot(dx, dy) || 1;
+        p.vx = (dx / d) * p.speed;
+        p.vy = (dy / d) * p.speed;
+      }
+    }
+
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+
+    // Smoke trail for missiles & plasma
+    if ((p.weapon === 'missile' || p.weapon === 'rocket' || p.weapon === 'turret_rocket' || p.weapon === 'deviator_gas') && Math.random() < dt * 28) {
+      state.particles.push({
+        x: p.x,
+        y: p.y,
+        vx: (Math.random() - 0.5) * 0.3,
+        vy: (Math.random() - 0.5) * 0.3,
+        size: 0.14,
+        maxSize: 0.38,
+        alpha: 0.65,
+        color: p.weapon === 'deviator_gas' ? '#66ff88' : '#d8cfc4',
+        age: 0,
+        maxAge: 0.45,
+        kind: 'smoke',
+      });
+    }
+
+    // Sonic Tank wave pierces through all enemies along its line!
+    if (wDef.lineEffect && p.hitIds) {
+      if (Math.random() < dt * 30) {
+        state.particles.push({
+          x: p.x,
+          y: p.y,
+          vx: 0,
+          vy: 0,
+          size: 0.25,
+          maxSize: 0.95,
+          alpha: 0.8,
+          color: '#5ef2ff',
+          age: 0,
+          maxAge: 0.28,
+          kind: 'sonic',
+        });
+      }
+      for (const u of state.units) {
+        if (u.team === p.team || u.hp <= 0 || p.hitIds.has(u.id)) continue;
+        if (Math.hypot(u.x - p.x, u.y - p.y) < 0.85) {
+          p.hitIds.add(u.id);
+          applyDamageToUnit(state, u, wDef.damage * wDef.damageVs[UNITS[u.type].armor], p.team);
+        }
+      }
+      for (const b of state.buildings) {
+        if (b.team === p.team || b.hp <= 0 || p.hitIds.has(b.id)) continue;
+        const bx = b.tileX + b.width * 0.5;
+        const by = b.tileY + b.height * 0.5;
+        if (Math.hypot(bx - p.x, by - p.y) < Math.max(b.width, b.height) * 0.65) {
+          p.hitIds.add(b.id);
+          applyDamageToBuilding(state, b, wDef.damage * wDef.damageVs.structure, p.team);
+        }
+      }
+      if (p.age < p.maxAge) active.push(p);
+      continue;
+    }
+
+    const distToTarget = Math.hypot(p.targetX - p.x, p.targetY - p.y);
+    if (distToTarget < 0.45 || p.age >= p.maxAge) {
+      detonateProjectile(state, p, cb);
+    } else {
+      active.push(p);
+    }
+  }
+
+  state.projectiles = active;
+}
+
+function detonateProjectile(state: GameState, p: Projectile, cb?: SimCallbacks): void {
+  const wDef = WEAPONS[p.weapon];
+  const radius = Math.max(0.65, wDef.splashRadius);
+
+  // Deviator nerve-gas converts enemy vehicles!
+  if (wDef.deviateDuration) {
+    spawnBurst(state, p.x, p.y, '#5cff7a', 12, 'gas');
+    for (const u of state.units) {
+      if (u.team === p.team || u.hp <= 0 || UNITS[u.type].isInfantry) continue;
+      if (Math.hypot(u.x - p.x, u.y - p.y) <= radius + 0.4) {
+        u.team = p.team;
+        u.house = p.house;
+        u.deviatedTimer = wDef.deviateDuration;
+        u.targetEntityId = null;
+        u.order = 'idle';
+        if (p.team === 'player') {
+          pushAlert(state, `Jednotka ${UNITS[u.type].name} převedena na naši stranu!`, 'success', u.x, u.y);
+        }
+      }
+    }
+    return;
+  }
+
+  // Damage sandworms if shot nearby!
+  for (const worm of state.worms) {
+    if (worm.state !== 'retreating' && Math.hypot(worm.x - p.x, worm.y - p.y) < radius + 1.0) {
+      worm.hp -= wDef.damage;
+      if (worm.hp <= worm.maxHp * 0.45) {
+        worm.state = 'retreating';
+        worm.stateTimer = 14;
+        pushAlert(state, 'Písečný červ byl zahnán zpět pod písek!', 'info', worm.x, worm.y);
+      }
+    }
+  }
+
+  for (const u of state.units) {
+    if (u.hp <= 0) continue;
+    const d = Math.hypot(u.x - p.x, u.y - p.y);
+    if (d <= radius + UNITS[u.type].radius) {
+      // Friendly fire reduced on splash, direct hit only damages enemies
+      if (u.team === p.team && wDef.splashRadius <= 0.6) continue;
+      const falloff = d <= 0.5 ? 1 : Math.max(0.35, 1 - d / (radius + 0.6));
+      const mult = wDef.damageVs[UNITS[u.type].armor] * (u.team === p.team ? 0.2 : 1);
+      applyDamageToUnit(state, u, wDef.damage * mult * falloff, p.team);
+    }
+  }
+
+  for (const b of state.buildings) {
+    if (b.hp <= 0) continue;
+    const bx = b.tileX + b.width * 0.5;
+    const by = b.tileY + b.height * 0.5;
+    const d = Math.max(0, Math.hypot(bx - p.x, by - p.y) - Math.max(b.width, b.height) * 0.45);
+    if (d <= radius) {
+      if (b.team === p.team) continue;
+      const falloff = d <= 0.5 ? 1 : Math.max(0.4, 1 - d / (radius + 0.6));
+      applyDamageToBuilding(state, b, wDef.damage * wDef.damageVs.structure * falloff, p.team);
+    }
+  }
+
+  if (wDef.splashRadius >= 0.9) {
+    spawnExplosion(state, p.x, p.y, wDef.splashRadius, 0, p.team, cb);
+  } else {
+    spawnBurst(state, p.x, p.y, wDef.color, 5, 'spark');
+  }
+}
+
+function applyDamageToUnit(state: GameState, u: Unit, amount: number, attackerTeam: Team): void {
+  u.hp -= amount;
+  if (u.team === 'player' && attackerTeam === 'enemy') {
+    if (u.type === 'harvester') {
+      pushAlert(state, 'Pozor! Náš Harvester je pod palbou!', 'danger', u.x, u.y);
+    }
+  }
+  // Auto-retaliate if idle
+  if (u.order === 'idle' && UNITS[u.type].weapon && attackerTeam !== u.team) {
+    const enemy = findNearestEnemyForUnit(state, u, 8);
+    if (enemy) {
+      u.targetEntityId = enemy.id;
+    }
+  }
+}
+
+function applyDamageToBuilding(state: GameState, b: Building, amount: number, attackerTeam: Team): void {
+  b.hp -= amount;
+  if (b.team === 'player' && attackerTeam === 'enemy') {
+    pushAlert(state, 'Naše základna je pod útokem!', 'danger', b.tileX + 1, b.tileY + 1);
+  }
+}
+
+export function spawnExplosion(
+  state: GameState,
+  x: number,
+  y: number,
+  radius: number,
+  directDamage: number,
+  team: Team,
+  cb?: SimCallbacks
+): void {
+  if (directDamage > 0) {
+    for (const u of state.units) {
+      const d = Math.hypot(u.x - x, u.y - y);
+      if (d <= radius + 0.5) {
+        u.hp -= directDamage * Math.max(0.3, 1 - d / (radius + 0.8));
+      }
+    }
+    for (const b of state.buildings) {
+      const bx = b.tileX + b.width * 0.5;
+      const by = b.tileY + b.height * 0.5;
+      const d = Math.max(0, Math.hypot(bx - x, by - y) - Math.max(b.width, b.height) * 0.4);
+      if (d <= radius + 0.4 && b.team !== team) {
+        b.hp -= directDamage * Math.max(0.35, 1 - d / (radius + 0.8));
+      }
+    }
+  }
+
+  state.particles.push({
+    x,
+    y,
+    vx: 0,
+    vy: 0,
+    size: 0.25,
+    maxSize: radius * 1.45,
+    alpha: 0.9,
+    color: '#ff9d3b',
+    age: 0,
+    maxAge: 0.42,
+    kind: 'ring',
+  });
+
+  const count = Math.min(22, Math.round(radius * 9));
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = (0.6 + Math.random() * 2.2) * radius;
+    state.particles.push({
+      x,
+      y,
+      vx: Math.cos(a) * spd,
+      vy: Math.sin(a) * spd,
+      size: 0.18 + Math.random() * 0.2,
+      maxSize: 0.65 * radius,
+      alpha: 0.95,
+      color: i % 3 === 0 ? '#fff0a6' : i % 2 === 0 ? '#ff7b24' : '#423833',
+      age: 0,
+      maxAge: 0.45 + Math.random() * 0.55,
+      kind: i % 3 === 2 ? 'smoke' : 'explosion',
+    });
+  }
+
+  state.decals.push({
+    x,
+    y,
+    angle: Math.random() * Math.PI * 2,
+    kind: radius >= 1.2 ? 'crater' : 'scorch',
+    age: 0,
+    maxAge: 45,
+    size: Math.min(1.6, radius * 0.75),
+  });
+
+  if (radius >= 1.4) {
+    state.screenShake = Math.min(8, state.screenShake + radius * 2.2);
+    cb?.onSound?.('big_explosion');
+  } else {
+    cb?.onSound?.('explosion');
+  }
+}
+
+function spawnBurst(
+  state: GameState,
+  x: number,
+  y: number,
+  color: string,
+  count: number,
+  kind: Particle['kind']
+): void {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 0.5 + Math.random() * 2.2;
+    state.particles.push({
+      x,
+      y,
+      vx: Math.cos(a) * spd,
+      vy: Math.sin(a) * spd,
+      size: 0.14,
+      maxSize: 0.45,
+      alpha: 0.9,
+      color,
+      age: 0,
+      maxAge: 0.35 + Math.random() * 0.3,
+      kind,
+    });
+  }
+}
+
+function updateSandworms(state: GameState, dt: number, cb?: SimCallbacks): void {
+  const isSandTile = (x: number, y: number): boolean => {
+    const tx = Math.floor(x);
+    const ty = Math.floor(y);
+    if (tx < 1 || ty < 1 || tx >= state.mapWidth - 1 || ty >= state.mapHeight - 1) return false;
+    const t = state.tiles[ty * state.mapWidth + tx].terrain;
+    return t === 'sand' || t === 'dunes' || t === 'spice_thin' || t === 'spice_thick';
+  };
+
+  for (const w of state.worms) {
+    w.stateTimer -= dt;
+    w.rippleTimer += dt;
+
+    if (w.state === 'retreating') {
+      w.emergeProgress = Math.max(0, w.emergeProgress - dt * 2);
+      if (w.stateTimer <= 0) {
+        w.state = 'roaming';
+        w.hp = w.maxHp;
+        w.stateTimer = 8;
+      }
+      continue;
+    }
+
+    if (w.state === 'emerging') {
+      w.emergeProgress = Math.min(1, w.emergeProgress + dt * 2.6);
+      if (Math.random() < dt * 20) {
+        spawnBurst(state, w.x, w.y, '#e3be7d', 2, 'worm_sand');
+      }
+      if (w.stateTimer <= 0) {
+        // Swallow prey!
+        const prey = state.units.find((u) => u.id === w.targetUnitId && u.hp > 0);
+        if (prey && Math.hypot(prey.x - w.x, prey.y - w.y) < 1.8 && isSandTile(prey.x, prey.y)) {
+          prey.hp = 0;
+          state.screenShake = Math.min(10, state.screenShake + 5);
+          spawnBurst(state, w.x, w.y, '#d6a45c', 18, 'worm_sand');
+          if (prey.team === 'player') {
+            pushAlert(state, `Shai-Hulud pohltil jednotku ${UNITS[prey.type].name}!`, 'danger', w.x, w.y);
+          }
+          cb?.onSound?.('worm');
+        }
+        w.targetUnitId = null;
+        w.state = 'retreating';
+        w.stateTimer = 18;
+      }
+      continue;
+    }
+
+    // Look for juicy vehicles vibrating on open sand
+    let prey: Unit | null = null;
+    let bestD = 15;
+    for (const u of state.units) {
+      if (u.hp <= 0 || !isSandTile(u.x, u.y)) continue;
+      const d = Math.hypot(u.x - w.x, u.y - w.y);
+      // Harvesters create stronger vibration
+      const effectiveD = u.type === 'harvester' ? d * 0.72 : d;
+      if (effectiveD < bestD) {
+        bestD = effectiveD;
+        prey = u;
+      }
+    }
+
+    if (prey) {
+      if (w.state !== 'hunting' && prey.team === 'player') {
+        pushAlert(state, 'VAROVÁNÍ: Znamení písečného červa (Wormsign)!', 'danger', w.x, w.y);
+        cb?.onSound?.('worm');
+      }
+      w.state = 'hunting';
+      w.targetUnitId = prey.id;
+      const desired = Math.atan2(prey.y - w.y, prey.x - w.x);
+      w.angle = rotateTowards(w.angle, desired, 2.8 * dt);
+      if (Math.hypot(prey.x - w.x, prey.y - w.y) < 1.05) {
+        w.state = 'emerging';
+        w.stateTimer = 1.1;
+        w.emergeProgress = 0.2;
+        cb?.onSound?.('worm');
+        continue;
+      }
+    } else {
+      w.state = 'roaming';
+      w.targetUnitId = null;
+      if (w.stateTimer <= 0) {
+        w.angle += (Math.random() - 0.5) * 2.2;
+        w.stateTimer = 3 + Math.random() * 4;
+      }
+    }
+
+    const speed = w.state === 'hunting' ? 2.5 : 1.3;
+    const nx = w.x + Math.cos(w.angle) * speed * dt;
+    const ny = w.y + Math.sin(w.angle) * speed * dt;
+    if (isSandTile(nx, ny)) {
+      w.x = nx;
+      w.y = ny;
+    } else {
+      w.angle = normalizeAngle(w.angle + Math.PI * 0.65);
+    }
+
+    // Update trailing sand-ripple segments
+    w.segments[0] = { x: w.x, y: w.y };
+    for (let i = 1; i < w.segments.length; i++) {
+      const prev = w.segments[i - 1];
+      const seg = w.segments[i];
+      const dx = prev.x - seg.x;
+      const dy = prev.y - seg.y;
+      const d = Math.hypot(dx, dy) || 0.001;
+      if (d > 0.45) {
+        seg.x = prev.x - (dx / d) * 0.45;
+        seg.y = prev.y - (dy / d) * 0.45;
+      }
+    }
+
+    if (w.rippleTimer > 0.22) {
+      w.rippleTimer = 0;
+      state.particles.push({
+        x: w.x + (Math.random() - 0.5) * 0.4,
+        y: w.y + (Math.random() - 0.5) * 0.4,
+        vx: 0,
+        vy: 0,
+        size: 0.25,
+        maxSize: 0.9,
+        alpha: 0.5,
+        color: '#c99e57',
+        age: 0,
+        maxAge: 0.7,
+        kind: 'worm_sand',
+      });
+    }
+  }
+}
+
+function updateParticlesAndDecals(state: GameState, dt: number): void {
+  const nextP: Particle[] = [];
+  for (const p of state.particles) {
+    p.age += dt;
+    if (p.age >= p.maxAge) continue;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vx *= 0.94;
+    p.vy *= 0.94;
+    nextP.push(p);
+  }
+  if (nextP.length > 500) nextP.splice(0, nextP.length - 500);
+  state.particles = nextP;
+
+  const nextD = [];
+  for (const d of state.decals) {
+    d.age += dt;
+    if (d.age < d.maxAge) nextD.push(d);
+  }
+  if (nextD.length > 260) nextD.splice(0, nextD.length - 260);
+  state.decals = nextD;
+
+  const nextM = [];
+  for (const m of state.markers) {
+    m.age += dt;
+    if (m.age < m.maxAge) nextM.push(m);
+  }
+  state.markers = nextM;
+}
+
+function checkWinLoss(state: GameState, cb?: SimCallbacks): void {
+  const playerBuildings = state.buildings.filter((b) => b.team === 'player');
+  const playerUnits = state.units.filter((u) => u.originalTeam === 'player');
+
+  if (playerBuildings.length === 0 && playerUnits.length === 0) {
+    state.status = 'defeat';
+    cb?.onSound?.('big_explosion');
+    return;
+  }
+
+  if (state.mission.objectiveType === 'harvest') {
+    const target = state.mission.harvestTarget ?? 1200;
+    if (state.stats.spiceHarvested >= target) {
+      state.status = 'victory';
+      cb?.onSound?.('ready');
+      return;
+    }
+  }
+
+  const enemyBuildings = state.buildings.filter((b) => b.team === 'enemy');
+  const enemyUnits = state.units.filter((u) => u.originalTeam === 'enemy');
+  if (enemyBuildings.length === 0 && enemyUnits.length === 0) {
+    state.status = 'victory';
+    cb?.onSound?.('ready');
+  }
+}
+
+export function issueMoveOrAttackCommand(
+  state: GameState,
+  selectedUnits: Unit[],
+  worldX: number,
+  worldY: number,
+  attackMove: boolean,
+  cb?: SimCallbacks
+): void {
+  if (selectedUnits.length === 0) return;
+
+  // Check if right-clicked on an enemy entity
+  let clickedEnemyId: number | null = null;
+  if (!attackMove) {
+    for (const u of state.units) {
+      if (u.team === 'enemy' && Math.hypot(u.x - worldX, u.y - worldY) < 0.75) {
+        clickedEnemyId = u.id;
+        break;
+      }
+    }
+    if (clickedEnemyId === null) {
+      for (const b of state.buildings) {
+        if (
+          b.team === 'enemy' &&
+          worldX >= b.tileX &&
+          worldX <= b.tileX + b.width &&
+          worldY >= b.tileY &&
+          worldY <= b.tileY + b.height
+        ) {
+          clickedEnemyId = b.id;
+          break;
+        }
+      }
+    }
+  }
+
+  // Check if right-clicked friendly Refinery or Repair Pad
+  const clickedFriendlyBuilding = state.buildings.find(
+    (b) =>
+      b.team === 'player' &&
+      worldX >= b.tileX &&
+      worldX <= b.tileX + b.width &&
+      worldY >= b.tileY &&
+      worldY <= b.tileY + b.height
+  );
+
+  const tx = Math.max(0, Math.min(state.mapWidth - 1, Math.floor(worldX)));
+  const ty = Math.max(0, Math.min(state.mapHeight - 1, Math.floor(worldY)));
+  const clickedTile = state.tiles[ty * state.mapWidth + tx];
+
+  const cols = Math.ceil(Math.sqrt(selectedUnits.length));
+
+  selectedUnits.forEach((u, idx) => {
+    const def = UNITS[u.type];
+
+    if (u.type === 'harvester') {
+      if (clickedFriendlyBuilding?.type === 'refinery') {
+        u.order = 'return_spice';
+        u.path = [];
+        return;
+      }
+      if (clickedFriendlyBuilding?.type === 'repair_pad') {
+        u.order = 'repair';
+        u.path = [];
+        return;
+      }
+      if (clickedTile && clickedTile.spice > 0) {
+        u.order = 'harvest';
+        u.targetX = worldX;
+        u.targetY = worldY;
+        u.path = findPath(state, u.x, u.y, worldX, worldY, false);
+        return;
+      }
+    }
+
+    if (clickedFriendlyBuilding?.type === 'repair_pad' && !def.isInfantry) {
+      u.order = 'repair';
+      u.path = [];
+      return;
+    }
+
+    if (clickedEnemyId !== null && def.weapon) {
+      u.order = 'attack';
+      u.targetEntityId = clickedEnemyId;
+      u.path = [];
+      u.pathRecalcTimer = 0;
+      return;
+    }
+
+    const row = Math.floor(idx / cols);
+    const col = idx % cols;
+    const offsetX = (col - (cols - 1) / 2) * 1.05;
+    const offsetY = (row - (Math.ceil(selectedUnits.length / cols) - 1) / 2) * 1.05;
+    const destX = Math.max(0.8, Math.min(state.mapWidth - 0.8, worldX + offsetX));
+    const destY = Math.max(0.8, Math.min(state.mapHeight - 0.8, worldY + offsetY));
+
+    u.order = attackMove ? 'attack_move' : 'move';
+    u.targetEntityId = null;
+    u.targetX = destX;
+    u.targetY = destY;
+    u.path = findPath(state, u.x, u.y, destX, destY, !!def.isInfantry);
+    u.pathRecalcTimer = 0.6;
+  });
+
+  state.markers.push({
+    x: worldX,
+    y: worldY,
+    kind: clickedEnemyId !== null || attackMove ? 'attack' : 'move',
+    age: 0,
+    maxAge: 0.8,
+  });
+  cb?.onSound?.('command');
+}
