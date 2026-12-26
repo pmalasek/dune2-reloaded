@@ -68,11 +68,12 @@ function createEmptyEconomy(credits: number): TeamEconomy {
     powerConsumed: 0,
     hasRadar: false,
     buildingQueue: [],
-    readyBuilding: null,
     unitQueues: {
-      infantry: [],
-      light: [],
-      heavy: [],
+      conyard: [],
+      refinery: [],
+      barracks: [],
+      light_factory: [],
+      heavy_factory: [],
     },
   };
 }
@@ -240,6 +241,7 @@ export function createInitialGameState(mission: MissionConfig): GameState {
     },
     playerBaseX,
     playerBaseY,
+    selectedSiteId: null,
     placingBuilding: null,
     attackMoveMode: false,
     superweaponTargetMode: false,
@@ -379,6 +381,8 @@ export function createInitialGameState(mission: MissionConfig): GameState {
   for (const su of mission.playerStartUnits) {
     spawnStartingUnit(su.type, playerBaseX + su.dx, playerBaseY + su.dy, 'player', mission.house);
   }
+
+  spawnStartingUnit('builder', playerBaseX + 2, playerBaseY, 'player', mission.house);
 
   for (const eb of mission.enemyStartBuildings) {
     placeStartingBuilding(

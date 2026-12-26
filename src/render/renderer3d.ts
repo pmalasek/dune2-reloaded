@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BUILDINGS, HOUSES, UNITS, WEAPONS } from '../data/definitions';
-import { canPlaceBuilding } from '../engine/simulation';
+import { checkPlacement, siteStatus } from '../engine/simulation';
 import { BuildingType, GameState, TerrainType } from '../types';
 import {
   BuildingMesh3D,
@@ -55,6 +55,7 @@ export class GameRenderer3D {
   // Tactical 3D overlays (placement ghost, formation slots, order lines, markers)
   private ghostGroup: THREE.Group | null = null;
   private ghostType: BuildingType | null = null;
+  private scaffolding = new THREE.Group();
   private ghostFootprintGroup = new THREE.Group();
   private formationGroup = new THREE.Group();
   private orderLinesGroup = new THREE.Group();
@@ -80,7 +81,7 @@ export class GameRenderer3D {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
 
@@ -117,7 +118,7 @@ export class GameRenderer3D {
     this.flashLight = new THREE.PointLight(0xff8c2b, 0, 14);
     this.scene.add(this.flashLight);
 
-    this.scene.add(this.ghostFootprintGroup);
+    this.scene.add(this.ghostFootprintGroup, this.scaffolding);
     this.scene.add(this.formationGroup);
     this.scene.add(this.orderLinesGroup);
     this.scene.add(this.markerGroup);
@@ -140,7 +141,32 @@ export class GameRenderer3D {
     this.minimapCacheCtx = this.minimapCache.getContext('2d')!;
   }
 
+  private low = false;
+  private reduced = false;
+  private lastFog = -1;
+  private shakeX = 0;
+  private shakeZ = 0;
+
+  public configure(low: boolean, reduced: boolean) {
+    this.reduced = reduced;
+    if (this.low === low) return;
+    this.low = low;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, low ? 1 : 2));
+    this.sunLight.shadow.mapSize.setScalar(low ? 1024 : 2048);
+    this.sunLight.shadow.dispose();
+    this.sunLight.shadow.map = null;
+  }
+
   public dispose(): void {
+    this.scene.traverse(obj => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.Line) {
+        obj.geometry.dispose();
+        for (const mat of Array.isArray(obj.material) ? obj.material : [obj.material]) mat.dispose();
+      }
+    });
+    this.sunLight.shadow.dispose();
+    this.terrainTexture?.dispose();
+    this.fogTexture.dispose();
     this.renderer.dispose();
   }
 
@@ -163,11 +189,9 @@ export class GameRenderer3D {
     const pitch = state.camera.pitch;
     const yaw = state.camera.yaw;
 
-    const shakeX = state.screenShake > 0 ? (Math.random() - 0.5) * state.screenShake * 0.08 : 0;
-    const shakeZ = state.screenShake > 0 ? (Math.random() - 0.5) * state.screenShake * 0.08 : 0;
 
-    const targetX = state.camera.x + shakeX;
-    const targetZ = state.camera.y + shakeZ;
+    const targetX = state.camera.x + this.shakeX;
+    const targetZ = state.camera.y + this.shakeZ;
     const targetY = 0.25;
 
     const horiz = Math.cos(pitch) * dist;
@@ -194,7 +218,6 @@ export class GameRenderer3D {
     wy: number,
     yOffset = 0.5
   ): { x: number; y: number } {
-    this.updateCameraTransform(state);
     const v = new THREE.Vector3(wx, this.getHeightAt(wx, wy) + yOffset, wy);
     v.project(this.camera);
     return {
@@ -203,20 +226,36 @@ export class GameRenderer3D {
     };
   }
 
-  public screenToWorld(
-    state: GameState,
-    canvas: HTMLCanvasElement,
-    sx: number,
-    sy: number
-  ): { x: number; y: number } {
+  // Drag on a fixed, unbounded plane. Picking clamps to the map and changes
+  // elevation at cliffs, both of which would make the terrain slip or jump.
+  public panPoint(state: GameState, canvas: HTMLCanvasElement, sx: number, sy: number) {
+    this.setPointerRay(state, canvas, sx, sy);
+    this.groundPlane.constant = -0.25;
+    return this.raycaster.ray.intersectPlane(this.groundPlane, new THREE.Vector3());
+  }
+
+  private setPointerRay(state: GameState, canvas: HTMLCanvasElement, sx: number, sy: number) {
     this.updateCameraTransform(state);
     const ndc = new THREE.Vector2(
       (sx / Math.max(1, canvas.clientWidth)) * 2 - 1,
       -(sy / Math.max(1, canvas.clientHeight)) * 2 + 1
     );
     this.raycaster.setFromCamera(ndc, this.camera);
+  }
+
+  public screenToWorld(
+    state: GameState,
+    canvas: HTMLCanvasElement,
+    sx: number,
+    sy: number
+  ): { x: number; y: number } {
+    this.setPointerRay(state, canvas, sx, sy);
     const hit = new THREE.Vector3();
+    // Refine the projected point against the terrain elevation, including raised rock.
+    this.groundPlane.constant = -0.18;
     if (this.raycaster.ray.intersectPlane(this.groundPlane, hit)) {
+      this.groundPlane.constant = -this.getHeightAt(hit.x, hit.z);
+      this.raycaster.ray.intersectPlane(this.groundPlane, hit);
       return {
         x: Math.max(0.2, Math.min(state.mapWidth - 0.2, hit.x)),
         y: Math.max(0.2, Math.min(state.mapHeight - 0.2, hit.z)),
@@ -394,7 +433,13 @@ export class GameRenderer3D {
     formationPreview: FormationPreview
   ): void {
     this.ensureTerrainBuilt(state);
-    this.updateFogTexture(state);
+    if (state.time - this.lastFog >= 1 / 12) {
+      this.updateFogTexture(state);
+      this.lastFog = state.time;
+    }
+    const amplitude = this.reduced || state.paused ? 0 : state.screenShake * 0.08;
+    this.shakeX = (Math.random() - 0.5) * amplitude;
+    this.shakeZ = (Math.random() - 0.5) * amplitude;
     this.updateCameraTransform(state);
 
     this.syncBuildings(state);
@@ -402,6 +447,7 @@ export class GameRenderer3D {
     this.syncWorms(state);
     this.syncProjectiles(state);
     this.syncParticles(state);
+    this.syncTracks(state);
     this.syncTacticalOverlays(state, hoverWorld, formationPreview);
 
     this.renderer.render(this.scene, this.camera);
@@ -425,11 +471,7 @@ export class GameRenderer3D {
 
       const cx = b.tileX + b.width * 0.5;
       const cz = b.tileY + b.height * 0.5;
-      const tile =
-        state.tiles[
-          Math.min(state.mapHeight - 1, b.tileY + Math.floor(b.height / 2)) * state.mapWidth +
-            Math.min(state.mapWidth - 1, b.tileX + Math.floor(b.width / 2))
-        ];
+      const tile = state.tiles[b.tileY * state.mapWidth + b.tileX];
       m.group.visible = b.team === 'player' || !!tile?.explored;
       m.group.position.set(cx, this.getHeightAt(cx, cz), cz);
       m.selectionRing.visible = b.selected;
@@ -486,7 +528,7 @@ export class GameRenderer3D {
       m.chassis.rotation.y = -u.angle;
       if (m.turret) m.turret.rotation.y = -u.turretAngle;
       if (m.barrel) m.barrel.position.x = -u.recoil * 0.12;
-      if (m.roller) m.roller.rotation.y += 0.12;
+      if (m.roller) m.roller.rotation.y = state.time * 4;
       if (m.spicePile) {
         const ratio = u.spiceLoad / (UNITS.harvester.harvesterCapacity ?? 700);
         m.spicePile.scale.y = Math.max(0.05, ratio);
@@ -613,9 +655,40 @@ export class GameRenderer3D {
     }
   }
 
+  private syncTracks(state: GameState) {
+    let count = 0;
+    for (let i = state.decals.length - 1; i >= 0 && count < (this.low ? 24 : 96); i--) {
+      const d = state.decals[i];
+      if (d.kind !== 'track' || !state.tiles[Math.floor(d.y)*state.mapWidth + Math.floor(d.x)]?.visible) continue;
+      let mesh = this.decalMeshes[count];
+      if (!mesh) {
+        const geo = new THREE.BufferGeometry();
+        const vertices: number[] = [];
+        for (const side of [-.35, .35]) {
+          for (let n = -2; n <= 2; n++) {
+            const x = n * .12;
+            const a = side - .1, b = side + .1;
+            vertices.push(x,0,a, x,0,b, x+.08,0,b, x,0,a, x+.08,0,b, x+.08,0,a);
+          }
+        }
+        geo.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+        mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color:0x602f0d, transparent:true, depthWrite:false}));
+        this.decalMeshes.push(mesh);
+        this.scene.add(mesh);
+      }
+      mesh.visible = true;
+      mesh.position.set(d.x,this.getHeightAt(d.x,d.y)+.035,d.y);
+      mesh.rotation.y = -d.angle;
+      mesh.scale.z = d.size;
+      (mesh.material as THREE.MeshBasicMaterial).opacity = .32*(1-d.age/d.maxAge);
+      count++;
+    }
+    for (let i = count; i < this.decalMeshes.length; i++) this.decalMeshes[i].visible = false;
+  }
+
   private syncParticles(state: GameState): void {
     // Reuse a lightweight pool of 3D spheres for explosions, smoke, sparks, dust & sonic pulses
-    const maxP = Math.min(180, state.particles.length);
+    const maxP = Math.min(this.low ? 60 : 180, state.particles.length);
     while (this.particlePool.length < maxP) {
       const m = new THREE.Mesh(
         new THREE.SphereGeometry(0.5, 8, 6),
@@ -652,7 +725,7 @@ export class GameRenderer3D {
       }
     }
 
-    if (brightestExplosion) {
+    if (brightestExplosion && !this.reduced) {
       this.flashLight.position.set(brightestExplosion.x, brightestExplosion.y, brightestExplosion.z);
       this.flashLight.intensity = Math.min(8, brightestExplosion.power * 6);
     } else {
@@ -660,11 +733,38 @@ export class GameRenderer3D {
     }
   }
 
-  private clearGroup(g: THREE.Group): void {
-    while (g.children.length > 0) {
-      const c = g.children.pop()!;
-      if ((c as THREE.Mesh).geometry) (c as THREE.Mesh).geometry.dispose();
+  // Keep the high-water mark of each overlay pool, hide unused objects between frames.
+  private overlayMesh(group: THREE.Group, index: number, geometry: () => THREE.BufferGeometry) {
+    let mesh = group.children[index] as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
+    if (!mesh) {
+      mesh = new THREE.Mesh(geometry(), new THREE.MeshBasicMaterial({
+        transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      }));
+      mesh.rotation.x = -Math.PI / 2;
+      group.add(mesh);
     }
+    mesh.visible = true;
+    return mesh;
+  }
+
+  private orderLine(index: number, points: THREE.Vector3[], color: number) {
+    let line = this.orderLinesGroup.children[index] as THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+    if (!line) {
+      line = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({transparent:true,opacity:.8}));
+      this.orderLinesGroup.add(line);
+    }
+    if ((line.geometry.attributes.position?.count ?? 0) < points.length) {
+      line.geometry.dispose();
+      line.geometry = new THREE.BufferGeometry().setFromPoints(points);
+    } else {
+      const positions = line.geometry.attributes.position;
+      points.forEach((v, i) => positions.setXYZ(i, v.x, v.y, v.z));
+      positions.needsUpdate = true;
+    }
+    line.geometry.setDrawRange(0, points.length);
+    line.frustumCulled = false;
+    line.visible = true;
+    line.material.color.setHex(color);
   }
 
   private syncTacticalOverlays(
@@ -673,13 +773,45 @@ export class GameRenderer3D {
     formationPreview: FormationPreview
   ): void {
     // 1. 3D Holographic Building Placement Ghost!
-    this.clearGroup(this.ghostFootprintGroup);
+    for (const group of [this.scaffolding, this.ghostFootprintGroup, this.formationGroup, this.orderLinesGroup, this.markerGroup]) {
+      for (const child of group.children) child.visible = false;
+    }
+    let footprint = 0;
+    let beam = 0;
+    for (const site of state.playerEcon.buildingQueue) {
+      const { width, height, isSlab } = BUILDINGS[site.type];
+      const cx = site.tileX + width / 2, cz = site.tileY + height / 2;
+      const base = this.getHeightAt(cx, cz) + .09;
+      const color = state.selectedSiteId === site.id ? 0x7affae : 0xffbd54;
+      const frame = (x: number, y: number, z: number, w: number, h: number, d: number, tint: number) => {
+        const part = this.overlayMesh(this.scaffolding, beam++, () => new THREE.BoxGeometry());
+        part.rotation.x = 0;
+        part.scale.set(w, h, d);
+        part.position.set(x, base + y, z);
+        part.material.color.setHex(tint);
+        part.material.opacity = .94;
+      };
+      const rise = isSlab ? .06 : .1 + .68 * site.progress;
+      frame(cx, rise / 2, cz, width - .16, rise, height - .16, 0x494848);
+      for (const side of [-1, 1]) {
+        const x = cx + side * (width / 2 - .07), z = cz + side * (height / 2 - .07);
+        frame(cx, rise, z, width, .05, .06, color);
+        frame(x, rise, cz, .06, .05, height, color);
+        if (!isSlab) for (const end of [-1, 1]) {
+          frame(x, rise / 2 + .14, cz + end * (height / 2 - .07), .08, rise + .32, .08, color);
+        }
+      }
+      if (site.activeWorkers && !isSlab) {
+        const scan = this.reduced ? .5 : .5 + .45 * Math.sin(state.time * 4);
+        frame(cx, rise + .02, site.tileY + scan * height, width - .18, .04, .055, 0xffe6a3);
+      }
+    }
     if (state.placingBuilding && hoverWorld) {
       const bType = state.placingBuilding;
       const def = BUILDINGS[bType];
       const tx = Math.floor(hoverWorld.x - def.width * 0.5 + 0.5);
       const ty = Math.floor(hoverWorld.y - def.height * 0.5 + 0.5);
-      const valid = canPlaceBuilding(state, bType, tx, ty, 'player');
+      const placement = checkPlacement(state, bType, tx, ty, 'player');
 
       for (let y = ty; y < ty + def.height; y++) {
         for (let x = tx; x < tx + def.width; x++) {
@@ -688,25 +820,31 @@ export class GameRenderer3D {
               ? state.tiles[y * state.mapWidth + x]
               : null;
           const tileOk =
-            valid &&
+            !placement.blocked.has(y * state.mapWidth + x) &&
             tile &&
             tile.buildingId === null &&
             (def.isSlab ? tile.terrain === 'rock' : tile.terrain === 'rock' || tile.terrain === 'concrete');
           const hasConcrete = tile?.terrain === 'concrete';
           const color = tileOk ? (hasConcrete || def.isSlab ? 0x52ff84 : 0xffd859) : 0xff4545;
-          const pad = new THREE.Mesh(
-            new THREE.PlaneGeometry(0.94, 0.94),
-            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.48, side: THREE.DoubleSide })
-          );
-          pad.rotation.x = -Math.PI * 0.5;
+          const pad = this.overlayMesh(this.ghostFootprintGroup, footprint++, () => new THREE.PlaneGeometry(.94, .94));
+          pad.material.color.setHex(color);
+          pad.material.opacity = tileOk ? .46 : .84;
           pad.position.set(x + 0.5, this.getHeightAt(x + 0.5, y + 0.5) + 0.14, y + 0.5);
-          this.ghostFootprintGroup.add(pad);
+
         }
       }
 
       if (!def.isSlab) {
         if (this.ghostType !== bType) {
-          if (this.ghostGroup) this.scene.remove(this.ghostGroup);
+          if (this.ghostGroup) {
+            this.scene.remove(this.ghostGroup);
+            this.ghostGroup.traverse(obj => {
+              if (obj instanceof THREE.Mesh) {
+                obj.geometry.dispose();
+                obj.material.dispose();
+              }
+            });
+          }
           const built = createBuildingMesh3D(bType, state.playerHouse);
           built.group.traverse((obj) => {
             if ((obj as THREE.Mesh).isMesh) {
@@ -748,24 +886,19 @@ export class GameRenderer3D {
     }
 
     // 3. 3D Right-Click-Drag Formation Preview Slots
-    this.clearGroup(this.formationGroup);
-    if (formationPreview.active && formationPreview.slots.length > 0) {
-      const ringGeo = new THREE.RingGeometry(0.28, 0.38, 18);
-      const ringMat = new THREE.MeshBasicMaterial({ color: 0x7dff97, side: THREE.DoubleSide });
-      for (const s of formationPreview.slots) {
-        const r = new THREE.Mesh(ringGeo.clone(), ringMat);
-        r.rotation.x = -Math.PI * 0.5;
-        r.position.set(s.x, this.getHeightAt(s.x, s.y) + 0.14, s.y);
-        this.formationGroup.add(r);
-      }
-      ringGeo.dispose();
+    if (formationPreview.active) {
+      formationPreview.slots.forEach((s, i) => {
+        const ring = this.overlayMesh(this.formationGroup, i, () => new THREE.RingGeometry(.28,.38,18));
+        ring.material.color.setHex(0x7dff97);
+        ring.position.set(s.x, this.getHeightAt(s.x,s.y)+.14, s.y);
+      });
     }
 
     // 4. 3D Order Lines & Waypoints for selected units + Rally Point
-    this.clearGroup(this.orderLinesGroup);
+    let line = 0;
     for (const u of state.units) {
       if (!u.selected || u.team !== 'player') continue;
-      if (u.order === 'move' || u.order === 'attack_move' || u.order === 'harvest' || u.order === 'return_spice') {
+      if (u.order === 'build' || u.order === 'move' || u.order === 'attack_move' || u.order === 'harvest' || u.order === 'return_spice') {
         const pts: THREE.Vector3[] = [
           new THREE.Vector3(u.x, this.getHeightAt(u.x, u.y) + 0.16, u.y),
           new THREE.Vector3(u.targetX, this.getHeightAt(u.targetX, u.targetY) + 0.16, u.targetY),
@@ -775,11 +908,7 @@ export class GameRenderer3D {
         }
         const col =
           u.order === 'attack_move' ? 0xff6258 : u.order === 'harvest' || u.order === 'return_spice' ? 0xffb840 : 0x6dff8c;
-        const line = new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(pts),
-          new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.72 })
-        );
-        this.orderLinesGroup.add(line);
+        this.orderLine(line++, pts, col);
       }
     }
     for (const b of state.buildings) {
@@ -790,27 +919,22 @@ export class GameRenderer3D {
           new THREE.Vector3(bx, this.getHeightAt(bx, bz) + 0.3, bz),
           new THREE.Vector3(b.rallyX, this.getHeightAt(b.rallyX, b.rallyY) + 0.16, b.rallyY),
         ];
-        const line = new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(pts),
-          new THREE.LineBasicMaterial({ color: 0x6dff84 })
-        );
-        this.orderLinesGroup.add(line);
+        this.orderLine(line++, pts, 0x6dff84);
       }
     }
 
     // 5. Command Pulse Markers on Terrain
-    this.clearGroup(this.markerGroup);
+    let marker = 0;
     for (const m of state.markers) {
       const t = m.age / m.maxAge;
       const r = 0.25 + (1 - t) * 0.55;
       const col = m.kind === 'attack' ? 0xff4d4d : m.kind === 'superweapon' ? 0xffd84d : 0x6dff84;
-      const ring = new THREE.Mesh(
-        new THREE.RingGeometry(r - 0.06, r, 20),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 1 - t, side: THREE.DoubleSide })
-      );
-      ring.rotation.x = -Math.PI * 0.5;
+      const ring = this.overlayMesh(this.markerGroup, marker++, () => new THREE.RingGeometry(.88,1,24));
+      ring.scale.setScalar(r);
+      ring.material.color.setHex(col);
+      ring.material.opacity = 1 - t;
       ring.position.set(m.x, this.getHeightAt(m.x, m.y) + 0.15, m.y);
-      this.markerGroup.add(ring);
+
     }
   }
 
@@ -825,6 +949,22 @@ export class GameRenderer3D {
     const w = overlayCanvas.width;
     const h = overlayCanvas.height;
     ctx.clearRect(0, 0, w, h);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 12px system-ui';
+    for (const site of state.playerEcon.buildingQueue) {
+      const def = BUILDINGS[site.type];
+      const p = this.worldToScreen(state, mainCanvas, site.tileX + def.width / 2, site.tileY + def.height / 2, .5 + site.progress);
+      const label = site.activeWorkers ? Math.floor(site.progress * 100) + ' %' : siteStatus(state, site);
+      const width = Math.ceil(ctx.measureText(label).width) + 16;
+      ctx.fillStyle = '#111619ee';
+      ctx.fillRect(p.x - width / 2, p.y - 20, width, 22);
+      ctx.fillStyle = site.id === state.selectedSiteId ? '#82ffb1' : '#ffda84';
+      ctx.fillText(label, p.x, p.y - 6);
+      ctx.fillRect(p.x - width / 2, p.y - 1, width * site.progress, 3);
+    }
+    ctx.restore();
 
     // Health bars for damaged / selected buildings
     for (const b of state.buildings) {
@@ -848,6 +988,29 @@ export class GameRenderer3D {
     for (const u of state.units) {
       const tile = state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)];
       if (u.team === 'enemy' && (!tile || !tile.visible)) continue;
+      if (u.team === 'enemy') {
+        const pos = this.worldToScreen(state, mainCanvas,u.x,u.y,1.12);
+        ctx.beginPath();
+        ctx.moveTo(pos.x-5,pos.y-4);
+        ctx.lineTo(pos.x+5,pos.y-4);
+        ctx.lineTo(pos.x,pos.y+2);
+        ctx.closePath();
+        ctx.strokeStyle = '#351719';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = '#ff836a';
+        ctx.fill();
+      }
+      if (state.camera.zoom < 0.79) {
+        const pos = this.worldToScreen(state, mainCanvas, u.x, u.y, 0.5);
+        const symbol = u.type === 'harvester' ? '◆' : UNITS[u.type].isInfantry ? '▲' : '■';
+        ctx.font = 'bold 13px system-ui';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#101519';
+        ctx.fillStyle = u.team === 'enemy' ? '#ff8573' : u.selected ? '#98ffbb' : '#f8ebc4';
+        ctx.strokeText(symbol, pos.x - 6, pos.y + 5);
+        ctx.fillText(symbol, pos.x - 6, pos.y + 5);
+      }
       if (!u.selected && u.hp >= u.maxHp && u.spiceLoad <= 0) continue;
       const p = this.worldToScreen(state, mainCanvas, u.x, u.y, 0.92);
       if (p.x < -40 || p.x > w + 40 || p.y < -40 || p.y > h + 40) continue;
@@ -874,34 +1037,34 @@ export class GameRenderer3D {
       }
     }
 
-    // Live concrete % tooltip during building placement
     if (state.placingBuilding && hoverWorld) {
-      const bType = state.placingBuilding;
-      const def = BUILDINGS[bType];
-      if (!def.isSlab) {
-        const tx = Math.floor(hoverWorld.x - def.width * 0.5 + 0.5);
-        const ty = Math.floor(hoverWorld.y - def.height * 0.5 + 0.5);
-        const valid = canPlaceBuilding(state, bType, tx, ty, 'player');
-        if (valid) {
-          let concreteCount = 0;
-          for (let y = ty; y < ty + def.height; y++) {
-            for (let x = tx; x < tx + def.width; x++) {
-              if (state.tiles[y * state.mapWidth + x]?.terrain === 'concrete') concreteCount++;
-            }
+      const type = state.placingBuilding;
+      const def = BUILDINGS[type];
+      const tx = Math.floor(hoverWorld.x - def.width * 0.5 + 0.5);
+      const ty = Math.floor(hoverWorld.y - def.height * 0.5 + 0.5);
+      const { reason } = checkPlacement(state, type, tx, ty, 'player');
+      const warning = reason || (state.playerEcon.credits < def.cost ? 'Nedostatek kreditů' : '');
+      let label = warning || (def.isSlab ? 'Položit beton' : '');
+      if (!warning && !def.isSlab) {
+        let count = 0;
+        for (let y = ty; y < ty + def.height; y++) {
+          for (let x = tx; x < tx + def.width; x++) {
+            if (state.tiles[y * state.mapWidth + x]?.terrain === 'concrete') count++;
           }
-          const pct = Math.round((concreteCount / (def.width * def.height)) * 100);
-          const p = this.worldToScreen(state, mainCanvas, tx + def.width * 0.5, ty + def.height * 0.5, 1.4);
-          const label = pct === 100 ? 'Beton 100 % (plné HP)' : `Beton ${pct} % (${50 + Math.round(pct / 2)} % HP)`;
-          ctx.fillStyle = 'rgba(14, 11, 8, 0.92)';
-          ctx.fillRect(p.x - 84, p.y - 24, 168, 22);
-          ctx.strokeStyle = pct === 100 ? '#6dff84' : '#ffd859';
-          ctx.strokeRect(p.x - 84, p.y - 24, 168, 22);
-          ctx.fillStyle = pct === 100 ? '#6dff84' : '#ffd859';
-          ctx.font = 'bold 11px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(label, p.x, p.y - 9);
-          ctx.textAlign = 'left';
         }
+        const ratio = count / (def.width * def.height);
+        label = `Beton ${Math.round(ratio * 100)} % · ${Math.round(def.hp * (0.5 + ratio / 2))} / ${def.hp} HP`;
+      }
+      if (label) {
+        const p = this.worldToScreen(state, mainCanvas, tx + def.width / 2, ty, 1.3);
+        ctx.font = 'bold 13px system-ui';
+        const width = Math.ceil(ctx.measureText(label).width) + 22;
+        const x = Math.max(2, Math.min(w - width - 2, p.x - width / 2));
+        const y = Math.max(2, Math.min(h - 30, p.y - 28));
+        ctx.fillStyle = '#111619f2';
+        ctx.fillRect(x, y, width, 28);
+        ctx.fillStyle = warning ? '#ffa18d' : '#ffe094';
+        ctx.fillText(label, x + 11, y + 19);
       }
     }
 
@@ -928,30 +1091,7 @@ export class GameRenderer3D {
     const mw = minimapCanvas.width;
     const mh = minimapCanvas.height;
 
-    if (!state.playerEcon.hasRadar) {
-      ctx.fillStyle = '#120f0c';
-      ctx.fillRect(0, 0, mw, mh);
-      for (let i = 0; i < 160; i++) {
-        const v = 30 + Math.floor(Math.random() * 55);
-        ctx.fillStyle = `rgb(${v},${v - 4},${v - 8})`;
-        ctx.fillRect(Math.random() * mw, Math.random() * mh, 3, 2);
-      }
-      ctx.fillStyle = '#e8b642';
-      ctx.font = 'bold 11px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText('RADAR OFFLINE', mw * 0.5, mh * 0.46);
-      ctx.fillStyle = '#b0a08a';
-      ctx.font = '10px monospace';
-      ctx.fillText(
-        state.playerEcon.powerProduced < state.playerEcon.powerConsumed
-          ? 'MÁLO ENERGIE'
-          : 'POSTAVTE RADAR',
-        mw * 0.5,
-        mh * 0.58
-      );
-      ctx.textAlign = 'left';
-      return;
-    }
+    if (!state.playerEcon.hasRadar) return;
 
     if (
       state.minimapDirty ||
@@ -1041,9 +1181,14 @@ export class GameRenderer3D {
       ctx.fillRect(u.x * sx - 1.4, u.y * sy - 1.4, 3, 3);
     }
 
+    ctx.strokeStyle = '#ffcb67';
+    for (const site of state.playerEcon.buildingQueue) {
+      const def = BUILDINGS[site.type];
+      ctx.strokeRect(site.tileX * sx, site.tileY * sy, def.width * sx, def.height * sy);
+    }
     for (const w of state.worms) {
       if (w.state === 'hunting' || w.state === 'emerging') {
-        ctx.fillStyle = Math.floor(state.time * 6) % 2 === 0 ? '#ffffff' : '#ff3b3b';
+        ctx.fillStyle = this.reduced || Math.floor(state.time * 6) % 2 === 0 ? '#ffffff' : '#ff3b3b';
         ctx.fillRect(w.x * sx - 2.5, w.y * sy - 2.5, 5, 5);
       }
     }

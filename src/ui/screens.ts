@@ -7,7 +7,7 @@ export function houseEmblemSvg(house: PlayableHouseId): string {
   return `<img src="/assets/crest-${house}.jpg" alt="${h.name}" class="house-crest-img" />`;
 }
 
-function mentatPortraitHtml(house: PlayableHouseId): string {
+export function mentatPortraitHtml(house: PlayableHouseId): string {
   const h = HOUSES[house];
   if (house === 'atreides' || house === 'harkonnen') {
     return `<img src="/assets/mentat-${house}.jpg" alt="${h.mentatName}" class="mentat-avatar-img" />`;
@@ -46,7 +46,7 @@ export function renderTitleScreen(
     <div class="screen-full">
       <div class="dune-title">
         <h1>DUNE II</h1>
-        <div class="tagline">Arrakis Reborn — Modernizovaná RTS Kampaň</div>
+        <div class="tagline">Arrakis Reborn</div>
         <div class="quote">„Kdo ovládá koření, ovládá celý vesmír.“</div>
       </div>
       <div class="house-grid">
@@ -60,11 +60,12 @@ export function renderTitleScreen(
                 <h2>${h.name}</h2>
                 <div class="house-sub">${h.subtitle}</div>
                 <p>${h.description}</p>
+                <details><summary>Technika a taktika</summary>
                 <ul>
                   ${h.strengths.map((s) => `<li>${s}</li>`).join('')}
-                </ul>
+                </ul></details>
                 <div class="house-progress">Kampaň: ${done} / 9 sektorů dobyto</div>
-                <button class="btn-primary" data-house="${id}">Vést ${h.name}</button>
+                <button class="btn-primary" data-house="${id}">${done > 0 && done < 9 ? 'Pokračovat · mise ' + (done + 1) : 'Vést ' + h.name}</button>
               </div>
             `;
           })
@@ -115,11 +116,11 @@ export function renderCampaignMapScreen(
           <button class="btn-secondary" id="btn-back-houses">← Výběr rodu</button>
           <h2>${hDef.name} — Taktická mapa Arrakisu (${completed.size}/9)</h2>
         </div>
-        <div class="topbar-group">
+        <details class="campaign-options"><summary>Volby kampaně</summary>
           <button class="btn-secondary" id="btn-toggle-unlock">
-            ${unlockAll ? '🔓 Všechny mise odemčeny' : '🔒 Postupná kampaň (Odemknout vše)'}
+            ${unlockAll ? 'Vrátit postupné odemykání' : 'Odemknout všechny mise'}
           </button>
-        </div>
+        </details>
       </div>
 
       <div class="map-layout">
@@ -159,7 +160,7 @@ export function renderCampaignMapScreen(
                   <polygon points="${pts}" fill="${getRegionOwnerColor(reg.level)}" fill-opacity="${isDone ? 0.56 : isUnlocked ? 0.42 : 0.34}" class="${cls}"/>
                   <text x="${reg.labelX}" y="${reg.labelY - 4}" class="region-label">${reg.level}. ${reg.name}</text>
                   <text x="${reg.labelX}" y="${reg.labelY + 14}" class="region-sub">
-                    ${isDone ? '✓ DOBYTO' : isUnlocked ? '⚔ PŘIPRAVENO' : '🔒 UZAMČENO'}
+                    ${isDone ? '✓ DOBYTO' : isUnlocked ? 'PŘIPRAVENO' : 'UZAMČENO'}
                   </text>
                 </g>
               `;
@@ -279,41 +280,6 @@ export function renderEndMissionModal(
 
   wrap.querySelector('#btn-back-map')?.addEventListener('click', onContinueMap);
   wrap.querySelector('#btn-retry-mission')?.addEventListener('click', onRetry);
-  return wrap;
-}
-
-export function renderHelpModal(onClose: () => void): HTMLElement {
-  const wrap = document.createElement('div');
-  wrap.className = 'modal-backdrop';
-  wrap.innerHTML = `
-    <div class="modal-card">
-      <h2>Ovládání a tipy velitele</h2>
-      <div class="hotkey-grid">
-        <span class="kbd">Levé tl. / tažení</span><span>Chytrý Box-Select (prioritizuje bojové jednotky před Harvestery)</span>
-        <span class="kbd">Dvojklik</span><span>Vybere všechny viditelné jednotky stejného typu</span>
-        <span class="kbd">Pravé tl. (klik)</span><span>Pohyb, útok, těžba koření, oprava nebo Rally Point budovy</span>
-        <span class="kbd">Pravé tl. (tažení)</span><span>Rozestaví vybranou armádu do bojové linie (náhled pozic)</span>
-        <span class="kbd">Shift + pravé tl.</span><span>Řetězení trasy (fronta bodů / waypoints)</span>
-        <span class="kbd">Q + levé tl.</span><span>Attack-Move (útok v pohybu)</span>
-        <span class="kbd">F2 / . (tečka)</span><span>Vybrat celou armádu / přepnout na Harvester</span>
-        <span class="kbd">Tab</span><span>Přepnout panel Budovy / Jednotky</span>
-        <span class="kbd">Ctrl + 1..9</span><span>Uložení skupiny (1..9 vybere, dvojstisk vycentruje)</span>
-        <span class="kbd">WASD / Mezerník+tah</span><span>Plynulá 3D kamera (kolečko = zoom, přepínač Okraje)</span>
-        <span class="kbd">Alt + tažení / Z, C</span><span>Otáčení 3D kamery 360° a náklon pohledu (R = reset 3D kamery)</span>
-        <span class="kbd">H / E / X / G / P</span><span>Stav. dvůr / Rozložit MCV / Stop / Hlídka / Pauza</span>
-      </div>
-      <p style="font-size:0.82rem;color:var(--text-dim);margin:8px 0 14px;">
-        <strong>Tip Dune II:</strong> Budovy stavte na <em>skálu</em> – ideálně nejprve položte <em>Betonové desky</em>, aby budovy začínaly se 100 % HP. Píseční červi útočí jen na písku, na skálu se nedostanou!
-      </p>
-      <div style="text-align:right;">
-        <button class="btn-primary" id="btn-close-help">Rozumím</button>
-      </div>
-    </div>
-  `;
-  wrap.querySelector('#btn-close-help')?.addEventListener('click', onClose);
-  wrap.addEventListener('click', (e) => {
-    if (e.target === wrap) onClose();
-  });
   return wrap;
 }
 

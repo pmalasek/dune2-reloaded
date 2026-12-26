@@ -2,6 +2,8 @@ import { BUILDINGS, HOUSES, UNITS, WEAPONS } from '../data/definitions';
 import {
   Building,
   BuildingType,
+  ConstructionSite,
+  Producer,
   GameState,
   HouseId,
   Particle,
@@ -13,7 +15,7 @@ import {
   WeaponType,
 } from '../types';
 import { updateEnemyAI } from './ai';
-import { findPath, getTerrainSpeedMultiplier } from './pathfinding';
+import { findPath, getTerrainSpeedMultiplier, isTileWalkable } from './pathfinding';
 
 export type SoundEvent =
   | 'rifle'
@@ -168,17 +170,17 @@ export function canBuildUnit(state: GameState, type: UnitType, team: Team = 'pla
 }
 
 export function canPlaceBuilding(
-  state: GameState,
-  type: BuildingType,
-  tileX: number,
-  tileY: number,
-  team: Team
+  state: GameState, type: BuildingType, tileX: number, tileY: number, team: Team
 ): boolean {
-  const def = BUILDINGS[type];
-  if (tileX < 0 || tileY < 0 || tileX + def.width > state.mapWidth || tileY + def.height > state.mapHeight) {
-    return false;
-  }
+  return !checkPlacement(state, type, tileX, tileY, team).reason;
+}
 
+export function checkPlacement(
+  state: GameState, type: BuildingType, tileX: number, tileY: number, team: Team
+) {
+  const def = BUILDINGS[type];
+  const blocked = new Set<number>();
+  let reason = '';
   // Must be adjacent (within 2 tiles) to an existing friendly building or concrete
   let nearFriendly = false;
   for (let y = Math.max(0, tileY - 2); y < Math.min(state.mapHeight, tileY + def.height + 2); y++) {
@@ -191,27 +193,27 @@ export function canPlaceBuilding(
       }
     }
   }
-  if (!nearFriendly) return false;
-
   for (let y = tileY; y < tileY + def.height; y++) {
     for (let x = tileX; x < tileX + def.width; x++) {
-      const tile = state.tiles[y * state.mapWidth + x];
-      if (tile.buildingId !== null) return false;
-      if (def.isSlab) {
-        if (tile.terrain !== 'rock') return false;
+      const index = y * state.mapWidth + x;
+      let why = '';
+      if (x < 0 || y < 0 || x >= state.mapWidth || y >= state.mapHeight) {
+        why = 'Mimo mapu';
       } else {
-        if (tile.terrain !== 'rock' && tile.terrain !== 'concrete') return false;
-      }
-      // Check no units standing on footprint (except for slabs)
-      if (!def.isSlab) {
-        for (const u of state.units) {
-          if (Math.floor(u.x) === x && Math.floor(u.y) === y) return false;
+        const tile = state.tiles[index];
+        if (!nearFriendly) why = 'Příliš daleko od základny';
+        else if (siteAt(state, x, y)) why = 'Tady už je staveniště';
+        else if (tile.buildingId !== null) why = 'Místo zabírá budova';
+        else if (def.isSlab && tile.terrain !== 'rock') why = 'Beton patří na holou skálu';
+        else if (tile.terrain !== 'rock' && tile.terrain !== 'concrete') why = 'Vyžaduje skálu nebo beton';
+        else if (!def.isSlab && state.units.some(u => Math.floor(u.x) === x && Math.floor(u.y) === y)) {
+          why = 'V cestě stojí jednotka';
         }
       }
+      if (why) { reason ||= why; blocked.add(index); }
     }
   }
-
-  return true;
+  return { reason, blocked };
 }
 
 export function placeBuilding(
@@ -299,7 +301,7 @@ export function placeBuilding(
     const h = spawnUnit(state, 'harvester', tileX + 1.5, Math.min(state.mapHeight - 1.5, tileY + def.height + 0.8), team, house);
     h.order = 'harvest';
     if (team === 'player') {
-      pushAlert(state, 'Rafinérie dokončena – Harvester nasazen do těžby!', 'success', h.x, h.y);
+      pushAlert(state, 'Rafinérie dokončena – těžař vyjíždí pro koření!', 'success', h.x, h.y);
     }
   }
 
@@ -319,8 +321,19 @@ export function spawnUnit(
   house: HouseId
 ): Unit {
   const def = UNITS[type];
-  const clampedX = Math.max(0.8, Math.min(state.mapWidth - 0.8, x));
-  const clampedY = Math.max(0.8, Math.min(state.mapHeight - 0.8, y));
+  let clampedX = Math.max(0.8, Math.min(state.mapWidth - 0.8, x));
+  let clampedY = Math.max(0.8, Math.min(state.mapHeight - 0.8, y));
+  // A new foundation may have occupied the factory exit during production.
+  if (!isTileWalkable(state, Math.floor(clampedX), Math.floor(clampedY), !!def.isInfantry)) {
+    let best = Infinity;
+    for (const tile of state.tiles) {
+      const d = (tile.x + .5 - x) ** 2 + (tile.y + .5 - y) ** 2;
+      if (d >= best || !isTileWalkable(state, tile.x, tile.y, !!def.isInfantry)) continue;
+      best = d;
+      clampedX = tile.x + .5;
+      clampedY = tile.y + .5;
+    }
+  }
   const unit: Unit = {
     id: state.nextEntityId++,
     type,
@@ -362,61 +375,112 @@ export function spawnUnit(
   return unit;
 }
 
-export function queueBuilding(state: GameState, type: BuildingType, cb?: SimCallbacks): boolean {
-  if (!canBuildBuilding(state, type, 'player')) return false;
+export function siteAt(state: GameState, x: number, y: number) {
+  return state.playerEcon.buildingQueue.find(site => {
+    const def = BUILDINGS[site.type];
+    return x >= site.tileX && x < site.tileX + def.width && y >= site.tileY && y < site.tileY + def.height;
+  });
+}
+
+export function buildersForOrder(state: GameState) {
+  const available = state.units.filter(u => u.team === 'player' && u.type === 'builder' && u.hp > 0);
+  const selected = available.filter(u => u.selected);
+  return selected.length ? selected : [available.find(u => u.order === 'idle') ?? available[0]].filter(Boolean);
+}
+
+function assignSite(u: Unit, site: ConstructionSite, append: boolean) {
+  if (append && u.order === 'build' && u.buildOrders?.length) {
+    if (!u.buildOrders.includes(site.id)) u.buildOrders.push(site.id);
+    return;
+  }
+  u.order = 'build';
+  u.targetX = site.tileX + BUILDINGS[site.type].width / 2;
+  u.targetY = site.tileY + BUILDINGS[site.type].height / 2;
+  u.buildOrders = [site.id];
+  u.path = [];
+  u.waypoints = [];
+  u.targetEntityId = null;
+  u.pathRecalcTimer = 0;
+}
+
+export const SITE_LIMIT = 5;
+
+export function queueBuilding(state: GameState, type: BuildingType, tileX: number, tileY: number, cb?: SimCallbacks) {
   const econ = state.playerEcon;
   const def = BUILDINGS[type];
-  if (econ.readyBuilding === type) {
-    state.placingBuilding = type;
-    return true;
-  }
-  if (econ.buildingQueue.length >= 5) return false;
-  if (econ.credits < def.cost) {
-    pushAlert(state, 'Nedostatek kreditů!', 'warning');
+  const builders = buildersForOrder(state);
+  const reason = !canBuildBuilding(state, type) ? 'Stavba není dostupná'
+    : !builders.length ? 'Vyrobte stavitele ve stavebním dvoře'
+    : econ.buildingQueue.length >= SITE_LIMIT ? 'Stavební fronta je plná'
+    : econ.credits < def.cost ? 'Nedostatek kreditů'
+    : checkPlacement(state, type, tileX, tileY, 'player').reason;
+  if (reason) {
+    pushAlert(state, reason, 'warning');
     cb?.onSound?.('alert');
     return false;
   }
+  const site: ConstructionSite = {
+    id: state.nextEntityId++, kind: 'building', type, tileX, tileY, activeWorkers: 0,
+    progress: 0, totalTime: def.buildTime, costPaid: def.cost,
+  };
+  // Reserve solid foundations for pathfinding, without granting building effects.
+  if (!def.isSlab) {
+    for (let y = tileY; y < tileY + def.height; y++) {
+      for (let x = tileX; x < tileX + def.width; x++) {
+        state.tiles[y * state.mapWidth + x].buildingId = site.id;
+      }
+    }
+  }
   econ.credits -= def.cost;
-  econ.buildingQueue.push({
-    kind: 'building',
-    type,
-    progress: 0,
-    totalTime: def.buildTime,
-    costPaid: def.cost,
-  });
-  cb?.onSound?.('select');
+  econ.buildingQueue.push(site);
+  for (const u of builders) assignSite(u, site, true);
+  cb?.onSound?.('command');
   return true;
 }
 
-export function cancelBuildingQueue(state: GameState, type: BuildingType): void {
-  const econ = state.playerEcon;
-  if (econ.readyBuilding === type) {
-    econ.credits += BUILDINGS[type].cost;
-    econ.readyBuilding = null;
-    if (state.placingBuilding === type) state.placingBuilding = null;
-    return;
-  }
-  let idx = -1;
-  for (let i = econ.buildingQueue.length - 1; i >= 0; i--) {
-    if (econ.buildingQueue[i].type === type) {
-      idx = i;
-      break;
+function removeSite(state: GameState, site: ConstructionSite) {
+  const queue = state.playerEcon.buildingQueue;
+  queue.splice(queue.indexOf(site), 1);
+  if (state.selectedSiteId === site.id) state.selectedSiteId = null;
+  const def = BUILDINGS[site.type];
+  for (let y = site.tileY; y < site.tileY + def.height; y++) {
+    for (let x = site.tileX; x < site.tileX + def.width; x++) {
+      const tile = state.tiles[y * state.mapWidth + x];
+      if (tile.buildingId === site.id) tile.buildingId = null;
     }
   }
-  if (idx >= 0) {
-    const [removed] = econ.buildingQueue.splice(idx, 1);
-    econ.credits += removed.costPaid;
+  for (const u of state.units) {
+    if (u.order !== 'build' || !u.buildOrders?.includes(site.id)) continue;
+    if (u.buildOrders[0] === site.id) {
+      u.path = [];
+      u.pathRecalcTimer = 0;
+    }
+    u.buildOrders = u.buildOrders.filter(id => id !== site.id);
+    if (!u.buildOrders.length) u.order = 'idle';
   }
+}
+
+export function cancelSite(state: GameState, site: ConstructionSite) {
+  if (!state.playerEcon.buildingQueue.includes(site)) return;
+  removeSite(state, site);
+  state.playerEcon.credits += site.costPaid;
+}
+
+export function unitProducer(type: UnitType, selected?: BuildingType): Producer {
+  return type === 'harvester' && selected === 'heavy_factory' ? selected : UNITS[type].producer;
 }
 
 export function queueUnit(state: GameState, type: UnitType, cb?: SimCallbacks): boolean {
   if (!canBuildUnit(state, type, 'player')) return false;
   const def = UNITS[type];
   const econ = state.playerEcon;
-  const lane =
-    def.producer === 'barracks' ? 'infantry' : def.producer === 'light_factory' ? 'light' : 'heavy';
-  const queue = econ.unitQueues[lane];
-  if (queue.length >= 9) return false;
+  const selected = state.buildings.find(b => b.selected && b.team === 'player');
+  const producer = unitProducer(type, selected?.type);
+  const queue = econ.unitQueues[producer];
+  if (queue.length >= 9) {
+    pushAlert(state, 'Výrobní fronta je plná.', 'warning');
+    return false;
+  }
   if (econ.credits < def.cost) {
     pushAlert(state, 'Nedostatek kreditů!', 'warning');
     cb?.onSound?.('alert');
@@ -425,6 +489,7 @@ export function queueUnit(state: GameState, type: UnitType, cb?: SimCallbacks): 
   econ.credits -= def.cost;
   queue.push({
     kind: 'unit',
+    producerId: selected?.type === producer ? selected.id : undefined,
     type,
     progress: 0,
     totalTime: def.buildTime,
@@ -434,11 +499,9 @@ export function queueUnit(state: GameState, type: UnitType, cb?: SimCallbacks): 
   return true;
 }
 
-export function cancelUnitQueue(state: GameState, type: UnitType): void {
-  const def = UNITS[type];
-  const lane =
-    def.producer === 'barracks' ? 'infantry' : def.producer === 'light_factory' ? 'light' : 'heavy';
-  const queue = state.playerEcon.unitQueues[lane];
+export function cancelUnitQueue(state: GameState, type: UnitType, producer?: Producer): void {
+  const selected = state.buildings.find(b => b.selected && b.team === 'player');
+  const queue = state.playerEcon.unitQueues[producer ?? unitProducer(type, selected?.type)];
   let idx = -1;
   for (let i = queue.length - 1; i >= 0; i--) {
     if (queue[i].type === type) {
@@ -461,7 +524,7 @@ export function deployMcv(state: GameState, unit: Unit, cb?: SimCallbacks): bool
     for (let x = tx; x < tx + 2; x++) {
       if (x < 0 || y < 0 || x >= state.mapWidth || y >= state.mapHeight) return false;
       const t = state.tiles[y * state.mapWidth + x];
-      if (t.buildingId !== null || (t.terrain !== 'rock' && t.terrain !== 'concrete')) {
+      if (siteAt(state, x, y) || t.buildingId !== null || (t.terrain !== 'rock' && t.terrain !== 'concrete')) {
         pushAlert(state, 'MCV lze rozložit pouze na volné 2×2 skalní ploše!', 'warning', unit.x, unit.y);
         return false;
       }
@@ -627,35 +690,85 @@ export function stepSimulation(state: GameState, rawDt: number, cb?: SimCallback
   checkWinLoss(state, cb);
 }
 
+function distanceToSite(site: ConstructionSite, x: number, y: number) {
+  const { width, height } = BUILDINGS[site.type];
+  return Math.hypot(
+    Math.max(0, site.tileX - x, x - site.tileX - width),
+    Math.max(0, site.tileY - y, y - site.tileY - height),
+  );
+}
+
+// A blocked center can send a worker to the far side of the building.
+// Prefer the closest reachable edge, retrying if a new site cuts off the route.
+function approachSite(state: GameState, u: Unit, site: ConstructionSite) {
+  const { tileX, tileY } = site;
+  const { width, height } = BUILDINGS[site.type];
+  const options = [];
+  for (let y = tileY - 1; y <= tileY + height; y++) {
+    for (let x = tileX - 1; x <= tileX + width; x++) {
+      if (!isTileWalkable(state, x, y, false)) continue;
+      options.push({ x: x + .5, y: y + .5, distance: Math.hypot(x + .5 - u.x, y + .5 - u.y) });
+    }
+  }
+  u.pathRecalcTimer = 1;
+  for (const point of options.sort((a,b) => a.distance - b.distance)) {
+    const path = findPath(state, u.x, u.y, point.x, point.y, false);
+    const end = path[path.length - 1];
+    if (end && distanceToSite(site, end.x, end.y) < 1) {
+      u.path = path;
+      return;
+    }
+  }
+  u.path = [];
+  u.order = 'idle';
+  pushAlert(state, 'Stavitel nemá přístup ke staveništi.', 'warning', tileX, tileY);
+}
+
+export function siteStatus(state: GameState, site: ConstructionSite) {
+  if (site.activeWorkers) return 'Staví se';
+  const assigned = state.units.filter(u => u.team === 'player' && u.order === 'build' && u.buildOrders?.includes(site.id));
+  if (!assigned.length) return 'Chybí stavitel';
+  return assigned.some(u => u.buildOrders?.[0] === site.id) ? 'Na cestě' : 'Čeká';
+}
+
+function updateConstruction(state: GameState, dt: number, cb?: SimCallbacks) {
+  const sites = state.playerEcon.buildingQueue;
+  if (!sites.length) return;
+  for (const site of sites) site.activeWorkers = 0;
+  for (const u of state.units) {
+    if (u.team !== 'player' || u.hp <= 0 || u.order !== 'build') continue;
+    const site = sites.find(s => s.id === u.buildOrders?.[0]);
+    if (!site) continue;
+    const def = BUILDINGS[site.type];
+    u.targetX = site.tileX + def.width / 2;
+    u.targetY = site.tileY + def.height / 2;
+    if (distanceToSite(site, u.x, u.y) <= 1.08) {
+      u.path = [];
+      u.angle = rotateTowards(u.angle, Math.atan2(u.targetY - u.y, u.targetX - u.x), 5 * dt);
+      site.activeWorkers++;
+    } else if (u.pathRecalcTimer <= 0) {
+      approachSite(state, u, site);
+    }
+  }
+  for (const site of [...sites]) {
+    site.progress += dt * site.activeWorkers / site.totalTime;
+    if (site.progress < 1) continue;
+    const selected = state.selectedSiteId === site.id;
+    removeSite(state, site);
+    const result = placeBuilding(state, site.type, site.tileX, site.tileY, 'player', state.playerHouse, false, cb);
+    if (selected && result) result.selected = true;
+  }
+}
+
 function updateProduction(state: GameState, dt: number, cb?: SimCallbacks): void {
   const econ = state.playerEcon;
   const lowPower = econ.powerProduced < econ.powerConsumed;
   const speedMult = lowPower ? 0.5 : 1.0;
 
-  // Building queue (only advances if no building is waiting to be placed)
-  if (!econ.readyBuilding && econ.buildingQueue.length > 0) {
-    const hasConyard = state.buildings.some((b) => b.team === 'player' && b.type === 'conyard');
-    if (hasConyard) {
-      const item = econ.buildingQueue[0];
-      item.progress += (dt * speedMult) / item.totalTime;
-      if (item.progress >= 1) {
-        econ.buildingQueue.shift();
-        econ.readyBuilding = item.type as BuildingType;
-        pushAlert(state, `Stavba připravena: ${BUILDINGS[econ.readyBuilding].name}`, 'success');
-        cb?.onSound?.('ready');
-      }
-    }
-  }
+  updateConstruction(state, dt * speedMult, cb);
 
-  // Unit queues (independent per factory type!)
-  const lanes: Array<{ lane: 'infantry' | 'light' | 'heavy'; producer: BuildingType }> = [
-    { lane: 'infantry', producer: 'barracks' },
-    { lane: 'light', producer: 'light_factory' },
-    { lane: 'heavy', producer: 'heavy_factory' },
-  ];
-
-  for (const { lane, producer } of lanes) {
-    const queue = econ.unitQueues[lane];
+  for (const producer of Object.keys(econ.unitQueues) as Producer[]) {
+    const queue = econ.unitQueues[producer];
     if (queue.length === 0) continue;
     const factories = state.buildings.filter((b) => b.team === 'player' && b.type === producer);
     if (factories.length === 0) continue;
@@ -665,14 +778,14 @@ function updateProduction(state: GameState, dt: number, cb?: SimCallbacks): void
     item.progress += (dt * speedMult * factoryBonus) / item.totalTime;
     if (item.progress >= 1) {
       queue.shift();
-      const factory = factories[0];
+      const factory = factories.find(b => b.id === item.producerId) ?? factories[0];
       const uType = item.type as UnitType;
       const sx = factory.tileX + factory.width * 0.5;
       const sy = Math.min(state.mapHeight - 1.2, factory.tileY + factory.height + 0.7);
       const u = spawnUnit(state, uType, sx, sy, 'player', state.playerHouse);
       if (uType === 'harvester') {
         u.order = 'harvest';
-      } else {
+      } else if (uType !== 'builder') {
         u.order = 'attack_move';
         u.targetX = factory.rallyX + (Math.random() - 0.5) * 1.4;
         u.targetY = factory.rallyY + (Math.random() - 0.5) * 1.4;
@@ -1052,6 +1165,15 @@ function findNearestEnemyForUnit(
 function updateCombatUnit(state: GameState, u: Unit, dt: number, cb?: SimCallbacks): void {
   const def = UNITS[u.type];
   if (!def.weapon) {
+    if (u.type === 'builder' && (u.order === 'move' || u.order === 'attack_move') &&
+        Math.hypot(u.targetX - u.x, u.targetY - u.y) <= .8) {
+      const next = u.waypoints.shift();
+      u.path = [];
+      if (!next) { u.order = 'idle'; return; }
+      u.targetX = next.x;
+      u.targetY = next.y;
+      u.pathRecalcTimer = 0;
+    }
     if (u.order === 'move' && u.path.length === 0 && Math.hypot(u.targetX - u.x, u.targetY - u.y) > 0.8 && u.pathRecalcTimer <= 0) {
       u.path = findPath(state, u.x, u.y, u.targetX, u.targetY, !!def.isInfantry);
       u.pathRecalcTimer = 1.0;
@@ -1489,7 +1611,7 @@ function applyDamageToUnit(state: GameState, u: Unit, amount: number, attackerTe
   u.hp -= amount;
   if (u.team === 'player' && attackerTeam === 'enemy') {
     if (u.type === 'harvester') {
-      pushAlert(state, 'Pozor! Náš Harvester je pod palbou!', 'danger', u.x, u.y);
+      pushAlert(state, 'Pozor! Náš těžař je pod palbou!', 'danger', u.x, u.y);
     }
   }
   // Auto-retaliate if idle
@@ -1800,6 +1922,21 @@ function checkWinLoss(state: GameState, cb?: SimCallbacks): void {
   }
 }
 
+/** Resolve only targets also shown on the battlefield. */
+export function commandTarget(state: GameState, x: number, y: number) {
+  const tile = state.tiles[Math.floor(y) * state.mapWidth + Math.floor(x)];
+  const building = tile?.buildingId != null ? state.buildings.find(b => b.id === tile.buildingId) : undefined;
+  const enemy = state.units.find(u => u.team === 'enemy' && u.hp > 0 &&
+    Math.hypot(u.x - x, u.y - y) < 0.75 &&
+    state.tiles[Math.floor(u.y) * state.mapWidth + Math.floor(u.x)]?.visible);
+  return {
+    enemyId: enemy?.id ?? (building?.team === 'enemy' &&
+      state.tiles[building.tileY * state.mapWidth + building.tileX]?.explored ? building.id : null),
+    friendly: building?.team === 'player' ? building : undefined,
+    spice: tile?.explored && tile.spice > 0,
+  };
+}
+
 export function issueMoveOrAttackCommand(
   state: GameState,
   selectedUnits: Unit[],
@@ -1811,50 +1948,22 @@ export function issueMoveOrAttackCommand(
 ): void {
   if (selectedUnits.length === 0) return;
 
-  // Check if right-clicked on an enemy entity
-  let clickedEnemyId: number | null = null;
-  if (!attackMove) {
-    for (const u of state.units) {
-      if (u.team === 'enemy' && Math.hypot(u.x - worldX, u.y - worldY) < 0.75) {
-        clickedEnemyId = u.id;
-        break;
-      }
-    }
-    if (clickedEnemyId === null) {
-      for (const b of state.buildings) {
-        if (
-          b.team === 'enemy' &&
-          worldX >= b.tileX &&
-          worldX <= b.tileX + b.width &&
-          worldY >= b.tileY &&
-          worldY <= b.tileY + b.height
-        ) {
-          clickedEnemyId = b.id;
-          break;
-        }
-      }
-    }
-  }
-
-  // Check if right-clicked friendly Refinery or Repair Pad
-  const clickedFriendlyBuilding = state.buildings.find(
-    (b) =>
-      b.team === 'player' &&
-      worldX >= b.tileX &&
-      worldX <= b.tileX + b.width &&
-      worldY >= b.tileY &&
-      worldY <= b.tileY + b.height
-  );
-
-  const tx = Math.max(0, Math.min(state.mapWidth - 1, Math.floor(worldX)));
-  const ty = Math.max(0, Math.min(state.mapHeight - 1, Math.floor(worldY)));
-  const clickedTile = state.tiles[ty * state.mapWidth + tx];
+  const target = commandTarget(state, worldX, worldY);
+  const clickedEnemyId = attackMove ? null : target.enemyId;
+  const clickedFriendlyBuilding = target.friendly;
 
   const cols = Math.ceil(Math.sqrt(selectedUnits.length));
 
   selectedUnits.forEach((u, idx) => {
     const def = UNITS[u.type];
 
+    if (u.type === 'builder' && !attackMove) {
+      const site = siteAt(state, worldX, worldY);
+      if (site) {
+        assignSite(u, site, queueWaypoint);
+        return;
+      }
+    }
     if (u.type === 'harvester' && !queueWaypoint) {
       if (clickedFriendlyBuilding?.type === 'refinery') {
         u.order = 'return_spice';
@@ -1868,7 +1977,7 @@ export function issueMoveOrAttackCommand(
         u.waypoints = [];
         return;
       }
-      if (clickedTile && clickedTile.spice > 0) {
+      if (target.spice) {
         u.order = 'harvest';
         u.targetX = worldX;
         u.targetY = worldY;

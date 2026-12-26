@@ -40,6 +40,7 @@ export type UnitType =
   | 'sonic_tank'
   | 'devastator'
   | 'deviator'
+  | 'builder'
   | 'mcv'
   | 'fremen'
   | 'saboteur';
@@ -131,7 +132,7 @@ export interface UnitDef {
   hasTurret?: boolean;
   harvesterCapacity?: number;
   techLevel: number; // 1..9
-  producer: BuildingType;
+  producer: Producer;
   requires?: BuildingType[];
   houses?: HouseId[];
   radius: number; // collision radius in tiles
@@ -156,6 +157,16 @@ export interface QueueItem {
   progress: number; // 0..1
   totalTime: number;
   costPaid: number;
+  producerId?: number;
+}
+
+export interface ConstructionSite extends QueueItem {
+  kind: 'building';
+  type: BuildingType;
+  id: number;
+  tileX: number;
+  tileY: number;
+  activeWorkers: number;
 }
 
 export interface Building {
@@ -191,6 +202,7 @@ export type UnitOrderType =
   | 'harvest'
   | 'return_spice'
   | 'repair'
+  | 'build'
   | 'guard';
 
 export interface Unit {
@@ -211,6 +223,7 @@ export interface Unit {
   hp: number;
   maxHp: number;
   order: UnitOrderType;
+  buildOrders?: number[];
   targetX: number;
   targetY: number;
   targetEntityId: number | null;
@@ -306,6 +319,8 @@ export interface AlertMessage {
   worldY?: number;
 }
 
+export type Producer = 'conyard' | 'refinery' | 'barracks' | 'light_factory' | 'heavy_factory';
+
 export interface TeamEconomy {
   credits: number;
   displayCredits: number;
@@ -313,9 +328,8 @@ export interface TeamEconomy {
   powerProduced: number;
   powerConsumed: number;
   hasRadar: boolean;
-  buildingQueue: QueueItem[];
-  readyBuilding: BuildingType | null;
-  unitQueues: Record<'infantry' | 'light' | 'heavy', QueueItem[]>;
+  buildingQueue: ConstructionSite[];
+  unitQueues: Record<Producer, QueueItem[]>;
 }
 
 export interface MissionConfig {
@@ -404,6 +418,7 @@ export interface GameState {
   };
   playerBaseX: number;
   playerBaseY: number;
+  selectedSiteId: number | null;
   placingBuilding: BuildingType | null;
   attackMoveMode: boolean;
   superweaponTargetMode: boolean;

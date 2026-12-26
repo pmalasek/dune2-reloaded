@@ -141,6 +141,10 @@ export function createBuildingMesh3D(type: BuildingType, house: HouseId): Buildi
     addBox(group, 0.78, 0.12, 0.78, -0.36, 0.97, -0.34, houseLightMat);
     // Glowing command bridge window
     addBox(group, 0.66, 0.14, 0.06, -0.36, 0.72, 0.14, cyanGlow, false);
+    // Roof vents, comms mast and gantry rail.
+    for (const z of [-.56, -.37, -.18]) addBox(group,.54,.04,.08,-.36,1.05,z,darkSteelMat,false);
+    addCyl(group,.018,.036,.58,6,-.74,1.2,-.68,steelMat);
+    addBox(group,1.32,.08,.08,0,.53,.6,houseDarkMat);
     // Hazard apron strip
     addBox(group, 1.5, 0.06, 0.22, 0, 0.18, 0.76, yellowMat, false);
     // Articulated 3D Gantry Crane Tower
@@ -410,7 +414,10 @@ export function createUnitMesh3D(type: UnitType, house: HouseId): UnitMesh3D {
       const s = new THREE.Group();
       s.position.set(ox, 0, oz);
       // Legs & Armored Torso
-      addBox(s, 0.1, 0.16, 0.13, 0, 0.12, 0, darkSteelMat);
+      for (const side of [-1,1]) {
+        addBox(s,.08,.18,.065,side*.035,.1,side*.05,darkSteelMat);
+        addBox(s,.15,.07,.07,.07,.29,side*.095,suitMat);
+      }
       addBox(s, 0.13, 0.2, 0.18, 0, 0.28, 0, suitMat);
       // Helmet
       const head = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), helmMat);
@@ -445,7 +452,10 @@ export function createUnitMesh3D(type: UnitType, house: HouseId): UnitMesh3D {
     w3.rotation.x = Math.PI * 0.5;
     addBox(chassis, 0.48, 0.15, 0.32, -0.02, 0.2, 0, houseMat);
     addBox(chassis, 0.18, 0.14, 0.22, -0.05, 0.33, 0, darkSteelMat);
-    const barrel = addBox(chassis, 0.32, 0.05, 0.05, 0.16, 0.38, 0, steelMat);
+    const barrel = new THREE.Group();
+    addBox(barrel, .36, .05, .05, .21, .38, 0, steelMat);
+    chassis.add(barrel);
+    addBox(chassis,.06,.065,.22,.21,.23,0,cyanGlow,false);
     result.barrel = barrel;
   } else if (type === 'quad') {
     for (const [wx, wz] of [
@@ -477,11 +487,25 @@ export function createUnitMesh3D(type: UnitType, house: HouseId): UnitMesh3D {
     const roller = addCyl(chassis, 0.14, 0.14, 0.64, 10, 0.48, 0.18, 0, yellowMat);
     roller.rotation.x = Math.PI * 0.5;
     result.roller = roller;
+    for (const side of [-1,1]) {
+      addBox(chassis,.78,.08,.11,-.04,.29,side*.33,yellowMat);
+      addBox(chassis,.49,.11,.06,.09,.51,side*.22,steelMat);
+    }
     // Open cargo hopper + rising orange spice mound!
     addBox(chassis, 0.42, 0.14, 0.42, 0.1, 0.42, 0, darkSteelMat);
     const spicePile = addBox(chassis, 0.36, 0.22, 0.36, 0.1, 0.46, 0, spiceMat, false);
     spicePile.scale.y = 0.05;
     result.spicePile = spicePile;
+  } else if (type === 'builder') {
+    for (const z of [-.25,.25]) addBox(chassis,.81,.19,.15,0,.11,z,trackMat);
+    addBox(chassis,.76,.21,.46,0,.23,0,houseMat);
+    addBox(chassis,.3,.23,.39,-.2,.43,0,yellowMat);
+    addBox(chassis,.22,.11,.41,-.16,.44,0,darkSteelMat);
+    addBox(chassis,.08,.08,.08,-.24,.58,0,cyanGlow,false);
+    addBox(chassis,.14,.49,.15,.12,.52,0,steelMat).rotation.z = -.35;
+    addBox(chassis,.52,.11,.13,.34,.75,0,yellowMat);
+    addBox(chassis,.04,.22,.04,.56,.61,0,trackMat);
+    addBox(chassis,.13,.07,.16,.56,.49,0,yellowMat);
   } else if (type === 'mcv') {
     addBox(chassis, 0.98, 0.2, 0.16, 0, 0.11, -0.34, trackMat);
     addBox(chassis, 0.98, 0.2, 0.16, 0, 0.11, 0.34, trackMat);
@@ -526,6 +550,10 @@ export function createUnitMesh3D(type: UnitType, house: HouseId): UnitMesh3D {
     // Dual armored tracks
     addBox(chassis, len, 0.18, 0.15, 0, 0.1, -wid * 0.5 + 0.06, trackMat);
     addBox(chassis, len, 0.18, 0.15, 0, 0.1, wid * 0.5 - 0.06, trackMat);
+    for (const side of [-1,1]) {
+      addBox(chassis,len*.82,.085,.115,0,.24,side*(wid*.5-.07),houseDarkMat);
+      addBox(chassis,.05,.05,.075,len*.41,.26,side*(wid*.5-.07),cyanGlow,false);
+    }
     // Main armored glacis hull
     addBox(chassis, len - 0.08, 0.22, wid - 0.2, 0, 0.22, 0, houseMat);
     addBox(chassis, 0.18, 0.12, wid - 0.28, -len * 0.34, 0.34, 0, darkSteelMat);
@@ -535,15 +563,17 @@ export function createUnitMesh3D(type: UnitType, house: HouseId): UnitMesh3D {
     const barrel = new THREE.Group();
 
     if (type === 'combat_tank') {
-      addBox(turret, 0.42, 0.2, 0.36, -0.02, 0, 0, houseLightMat);
+      addCyl(turret,.175,.235,.2,8,-.02,0,0,houseLightMat);
       addCyl(turret, 0.09, 0.1, 0.08, 8, -0.06, 0.13, -0.06, darkSteelMat);
       const b = addCyl(barrel, 0.04, 0.05, 0.56, 8, 0.38, 0, 0, steelMat);
       b.rotation.z = Math.PI * 0.5;
     } else if (type === 'siege_tank') {
       addBox(turret, 0.54, 0.26, 0.48, -0.02, 0.02, 0, houseLightMat);
-      const b1 = addCyl(barrel, 0.045, 0.055, 0.68, 8, 0.44, 0.02, -0.11, steelMat);
+      addBox(turret,.31,.05,.32,-.06,.17,0,houseDarkMat);
+      for (const side of [-1,1]) addBox(barrel,.14,.12,.12,.84,.02,side*.11,darkSteelMat);
+      const b1 = addCyl(barrel, 0.045, 0.055, 0.80, 8, 0.44, 0.02, -0.11, steelMat);
       b1.rotation.z = Math.PI * 0.5;
-      const b2 = addCyl(barrel, 0.045, 0.055, 0.68, 8, 0.44, 0.02, 0.11, steelMat);
+      const b2 = addCyl(barrel, 0.045, 0.055, 0.80, 8, 0.44, 0.02, 0.11, steelMat);
       b2.rotation.z = Math.PI * 0.5;
     } else if (type === 'launcher') {
       addBox(turret, 0.48, 0.24, 0.44, -0.04, 0.04, 0, darkSteelMat);

@@ -11,9 +11,46 @@ function isRockLike(t: TerrainType | undefined): boolean {
   return t === 'rock' || t === 'concrete' || t === 'mountain';
 }
 
+// World-space, tileable sandstone. Only concrete should have regular seams.
+// Cache a single swatch so a dirty tile has the same strata as its neighbours.
+function sandstone(ctx: CanvasRenderingContext2D): CanvasPattern {
+  const size = 512;
+  const swatch = document.createElement('canvas');
+  swatch.width = swatch.height = size;
+  const surface = swatch.getContext('2d')!;
+  const pixels = surface.createImageData(size, size);
+  const noise = (x: number, y: number, period: number) => {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const fx = x - ix, fy = y - iy;
+    const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+    const sample = (a: number, b: number) => hash2d(a & (period - 1), b & (period - 1), 271);
+    const row = (b: number) => sample(ix,b) * (1-u) + sample(ix+1,b) * u;
+    return row(iy) * (1-v) + row(iy+1) * v - .5;
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const warp = 62 * noise(x/128,y/128,4) + 10 * noise(x/32,y/32,16);
+      const v = y + warp;
+      const cloud = 32 * noise(x/64, v/64, 8) + 20 * noise(x/16,v/16,32);
+      const phase = (v * 14 + x * 3) * Math.PI * 2 / size;
+      const ledge = Math.sin(phase + 2 * noise(x/16, v/16, 32));
+      const grain = 14 * (hash2d(x,y,17) - .5) + 13 * noise(x/4,v/4,128);
+      const shade = cloud + grain + ledge * 5 - 16 * Math.pow(Math.max(0,ledge), 18);
+      const i = (x + y * size) * 4;
+      pixels.data[i] = 128 + shade;
+      pixels.data[i+1] = 108 + shade * .91;
+      pixels.data[i+2] = 91 + shade * .81;
+      pixels.data[i+3] = 255;
+    }
+  }
+  surface.putImageData(pixels, 0, 0);
+  return ctx.createPattern(swatch, 'repeat')!;
+}
+
 export class TerrainCanvas {
   public canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private rock: CanvasPattern;
   private builtForSeed = -1;
   private builtW = 0;
   private builtH = 0;
@@ -21,6 +58,7 @@ export class TerrainCanvas {
   constructor() {
     this.canvas = document.createElement('canvas');
     this.ctx = this.canvas.getContext('2d')!;
+    this.rock = sandstone(this.ctx);
   }
 
   public ensureBuilt(state: GameState): void {
@@ -145,23 +183,24 @@ export class TerrainCanvas {
         ctx.arc(cx, cy, T * 0.85, 0, Math.PI * 2);
         ctx.fill();
 
-        // Sculpted curved dune ridge crest & shadow trough
-        const h1 = hash2d(x, y, seed + 77);
-        const yOff = (h1 - 0.5) * 10;
-        ctx.strokeStyle = 'rgba(255, 229, 173, 0.65)';
-        ctx.lineWidth = 4;
-        ctx.lineCap = 'round';
+        // Vary the width and direction of the slip faces instead of repeating an arc.
+        const tilt = hash2d(x, y, seed + 77) - .5;
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(-.27 + tilt * .55);
+        const length = T * (.55 + tilt * .35);
+        const sand = ctx.createLinearGradient(0,-12,0,13);
+        sand.addColorStop(0, '#ffdda000');
+        sand.addColorStop(.4, '#ffe4a592');
+        sand.addColorStop(.5, '#92531f77');
+        sand.addColorStop(1, '#92531f00');
+        ctx.fillStyle = sand;
         ctx.beginPath();
-        ctx.moveTo(x * T - 4, cy + yOff + 2);
-        ctx.quadraticCurveTo(cx, cy + yOff - 10, x * T + T + 4, cy + yOff + 2);
-        ctx.stroke();
-
-        ctx.strokeStyle = 'rgba(143, 88, 32, 0.42)';
-        ctx.lineWidth = 5;
-        ctx.beginPath();
-        ctx.moveTo(x * T - 4, cy + yOff + 7);
-        ctx.quadraticCurveTo(cx, cy + yOff - 5, x * T + T + 4, cy + yOff + 7);
-        ctx.stroke();
+        ctx.moveTo(-length, 10);
+        ctx.quadraticCurveTo(0, -31, length, 2);
+        ctx.quadraticCurveTo(3, 20, -length, 10);
+        ctx.fill();
+        ctx.restore();
       }
     }
 
@@ -181,7 +220,7 @@ export class TerrainCanvas {
           grad.addColorStop(0.55, 'rgba(208, 88, 24, 0.72)');
           grad.addColorStop(1, 'rgba(218, 114, 38, 0)');
         } else {
-          grad.addColorStop(0, 'rgba(196, 86, 26, 0.68)');
+          grad.addColorStop(0, 'rgba(173, 64, 20, 0.78)');
           grad.addColorStop(0.6, 'rgba(216, 118, 44, 0.36)');
           grad.addColorStop(1, 'rgba(216, 118, 44, 0)');
         }
@@ -191,7 +230,7 @@ export class TerrainCanvas {
         ctx.fill();
 
         // Rich crystalline spice granules
-        const count = thick ? 26 : 13;
+        const count = thick ? 49 : 22;
         for (let i = 0; i < count; i++) {
           const a = hash2d(x * 19 + i, y * 11, seed + 101) * Math.PI * 2;
           const dist = Math.sqrt(hash2d(x * 7, y * 23 + i, seed + 109)) * (r * 0.78);
@@ -239,12 +278,7 @@ export class TerrainCanvas {
         const rBR = !nDown && !nRight ? 12 : 0;
         const rBL = !nDown && !nLeft ? 12 : 0;
 
-        const rockGrad = ctx.createLinearGradient(px, py, px + T, py + T);
-        rockGrad.addColorStop(0, '#99866e');
-        rockGrad.addColorStop(0.5, '#83715b');
-        rockGrad.addColorStop(1, '#6f5e4b');
-
-        ctx.fillStyle = rockGrad;
+        ctx.fillStyle = this.rock;
         roundRectPath(ctx, px, py, T + 0.5, T + 0.5, rTL, rTR, rBR, rBL);
         ctx.fill();
 
@@ -267,15 +301,19 @@ export class TerrainCanvas {
           ctx.fillRect(px + T - 5, py + rTR * 0.4, 5, T - (rTR + rBR) * 0.4);
         }
 
-        // Stratified sandstone cracks & mineral specks
-        for (let i = 0; i < 6; i++) {
-          const sx = px + 4 + hash2d(x * 11 + i, y * 13, seed + 151) * (T - 14);
-          const sy = py + 4 + hash2d(x * 3, y * 19 + i, seed + 163) * (T - 10);
-          const len = 5 + hash2d(x + i, y + i, seed + 173) * 10;
-          ctx.fillStyle = 'rgba(56, 44, 32, 0.35)';
-          ctx.fillRect(sx, sy, len, 1.5);
-          ctx.fillStyle = 'rgba(186, 168, 142, 0.28)';
-          ctx.fillRect(sx, sy + 1.5, len * 0.8, 1);
+        // Irregular boulders and fissures on exposed plateau rims.
+        if (!nDown || !nRight || !nUp || !nLeft) {
+          for (let i = 0; i < 10; i++) {
+            const h = hash2d(x*11+i,y,seed+43);
+            const r = 1.2 + hash2d(x,y*11+i,seed+44)*3;
+            const offset = (hash2d(x*11+i,y,seed+45)-.35)*9;
+            const sx = px + (!nRight ? T-offset : !nLeft ? offset : h*T);
+            const sy = py + (!nRight || !nLeft ? h*T : !nDown ? T-offset : offset);
+            ctx.fillStyle = '#49382bb0';
+            ctx.fillRect(sx,sy,r*1.6,r*1.5);
+            ctx.fillStyle = h > .4 ? '#98816a' : '#b69975';
+            ctx.fillRect(sx-1,sy-1,r*1.5,r);
+          }
         }
       }
     }

@@ -956,6 +956,17 @@ export function drawUnitSprite(
     ctx.fillStyle = 'rgba(55, 60, 68, 0.7)';
     ctx.fillRect(2, -8, 2, 16);
     ctx.fillRect(7, -8, 2, 16);
+  } else if (type === 'builder') {
+    ctx.fillStyle = '#171d25';
+    ctx.fillRect(-18,-14,36,28);
+    ctx.fillStyle = '#efb638';
+    ctx.fillRect(-16,-9,29,18);
+    ctx.fillStyle = '#384955';
+    ctx.fillRect(-12,-7,8,14);
+    ctx.fillRect(0,-6,9,12);
+    ctx.fillStyle = '#ffdb66';
+    ctx.fillRect(3,-2,18,4);
+    ctx.fillRect(18,-6,4,12);
   } else if (type === 'mcv') {
     ctx.fillStyle = '#1b1e23';
     ctx.fillRect(-20, -15, 40, 5.5);
